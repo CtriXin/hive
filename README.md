@@ -157,6 +157,8 @@ COMMON FAILURES:
 - "No MMS route found"     -> check ~/.config/mms/model-routes.json
 - "API key not configured" -> export the required provider key
 - "Unknown provider"       -> check config/providers.json
+- GPT / channel diagnosis  -> do not trust sandbox curl to 127.0.0.1; use Hive routing plus real dispatch
+- crs-oracle-gpt           -> MMS display name; Hive provider id is uscrsopenai
 ```
 
 ---

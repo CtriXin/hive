@@ -1,14 +1,1 @@
-{
-  "tiers": {
-    "translator": { "model": "glm-5-turbo", "fallback": "qwen3.5-plus" },
-    "planner": { "model": "gpt-5.4", "fallback": "kimi-for-coding" },
-    "discuss": { "model": ["kimi-for-coding", "glm-5", "qwen3-max"], "fallback": "kimi-k2.5", "mode": "always" },
-    "executor": { "model": "auto", "fallback": "kimi-for-coding" },
-    "reviewer": {
-      "cross_review": { "model": "auto", "fallback": "qwen3.5-plus" },
-      "arbitration": { "model": "gpt-5.4", "fallback": "kimi-k2.5" },
-      "final_review": { "model": "gpt-5.4", "fallback": "kimi-for-coding" }
-    },
-    "reporter": { "model": "glm-5-turbo", "fallback": "qwen3.5-plus" }
-  }
-}
+{}

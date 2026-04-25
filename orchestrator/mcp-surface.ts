@@ -256,6 +256,8 @@ interface DispatchCardOutput {
   model: string;
   success: boolean;
   discuss_triggered: boolean;
+  preflight_ping_ok?: boolean;
+  preflight_ping_error?: string | null;
   preflight_fallback: string | null;
 }
 
@@ -277,6 +279,7 @@ export function summarizeDispatchCard(
     output.success ? 'ok' : 'failed',
     `via ${output.model}`,
     output.preflight_fallback ? `fallback ${output.preflight_fallback}` : '',
+    output.preflight_ping_ok === false ? 'preflight warning' : '',
     output.discuss_triggered ? 'discuss triggered' : '',
   ].filter(Boolean);
 

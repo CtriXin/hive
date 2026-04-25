@@ -941,24 +941,13 @@ server.tool(
           }
         : undefined;
 
-      // Preflight: quickPing before spawning
+      // Preflight is advisory only. Local bridged routes (for example
+      // uscrsopenai/crs-oracle-gpt on 127.0.0.1) can be unreachable from a
+      // sandboxed host while the real Hive worker path still works.
       const ping = await quickPing(model, 3000, provider);
+      const preflightPingError = ping.ok ? null : (ping.error || 'health check failed');
       if (!ping.ok) {
-        console.log(`  ⛔ Preflight blocked dispatch_single: ${model} (${ping.error || 'health check failed'})`);
-        return {
-          content: [{
-            type: 'text',
-            text: [
-              '## dispatch_single preflight failed',
-              '',
-              `**model**: ${model}`,
-              `**provider**: ${provider || '(configured route)'}`,
-              `**error**: ${ping.error || 'health check failed'}`,
-              '**note**: Hive executor fallback is disabled. Fix the configured route and retry.',
-            ].join('\n'),
-          }],
-          isError: true,
-        };
+        console.log(`  ⚠️ Preflight warning for dispatch_single: ${model} (${preflightPingError}); continuing to real dispatch`);
       }
 
       const result = await spawnWorker({
@@ -996,6 +985,7 @@ server.tool(
         executed_model: result.model,
         benchmark_no_fallback,
         preflight_ping_ok: ping.ok,
+        preflight_ping_error: preflightPingError,
         runId,
         preflight_fallback: null,
       };
