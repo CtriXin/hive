@@ -136,6 +136,16 @@ describe('buildSdkEnv — ANTHROPIC_BASE_URL normalization', () => {
       }
     });
 
+    it('routes deepseek plain-host routes through openai-chat bridge mode', () => {
+      process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.com/v1';
+      process.env.ANTHROPIC_AUTH_TOKEN = 'tok';
+      const env = buildSdkEnv('deepseek-v4-flash', 'http://127.0.0.1:4001', 'key');
+      expect(env.HIVE_MODEL_PROXY_MODE).toBe('openai-chat');
+      expect(env.HIVE_MODEL_PROXY_BASE_URL).toBe('http://127.0.0.1:4001');
+      expect(env.HIVE_MODEL_PROXY_API_KEY).toBe('key');
+      expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
+    });
+
     it('does not override explicit anthropic route with inherited gateway env', () => {
       process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.com/openapi/v1';
       process.env.ANTHROPIC_AUTH_TOKEN = 'tok';

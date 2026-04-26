@@ -108,11 +108,12 @@ export function buildSdkEnv(model: string, baseUrl?: string, apiKey?: string): R
   env.CLAUDE_CODE_SUBAGENT_MODEL = canonicalModel;
 
   // Non-Claude models need protocol adaptation.
-  // GPT/Gemini/O-series always need MMS gateway.
+  // GPT/Gemini/O-series/DeepSeek routes should prefer the OpenAI chat bridge
+  // unless the provider exposes an explicit /anthropic endpoint.
   // Domestic models (kimi/qwen/glm/minimax) prefer local model proxy,
   // but fall back to MMS gateway when proxy is not running.
   const isNonClaude = !canonicalModel.startsWith('claude-');
-  const needsMmsGateway = /^(gpt-|gemini-|o[134]-)/i.test(canonicalModel);
+  const needsMmsGateway = /^(gpt-|gemini-|o[134]-|deepseek)/i.test(canonicalModel);
   const mmsBaseUrl = process.env.ANTHROPIC_BASE_URL;
   const mmsToken = process.env.ANTHROPIC_AUTH_TOKEN;
 

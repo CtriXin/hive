@@ -52,6 +52,12 @@ export function resolveHiveConfigPath() {
   );
 }
 
+export function resolveDiscussConfigPath() {
+  return pickExistingOrFirst(
+    homeCandidates().map((home) => path.join(home, '.hive', 'discuss.json')),
+  );
+}
+
 export function resolveMmsRoutesPath() {
   if (process.env.MMS_ROUTES_PATH) {
     return process.env.MMS_ROUTES_PATH;
@@ -76,6 +82,21 @@ export function writeJsonSafe(filePath, data) {
     fs.mkdirSync(dir, { recursive: true });
   }
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+}
+
+export function backupFileSafe(filePath) {
+  if (!fs.existsSync(filePath)) {
+    return null;
+  }
+  const backupPath = `${filePath}.bak`;
+  fs.copyFileSync(filePath, backupPath);
+  return backupPath;
+}
+
+export function writeJsonWithBackup(filePath, data) {
+  const backupPath = backupFileSafe(filePath);
+  writeJsonSafe(filePath, data);
+  return backupPath;
 }
 
 function sendJson(res, status, data) {
@@ -172,6 +193,7 @@ export function createConfigServer(options = {}) {
   const rootDir = options.rootDir || ROOT;
   const staticDir = options.staticDir || __dirname;
   const configPath = options.configPath || resolveHiveConfigPath();
+  const discussConfigPath = options.discussConfigPath || resolveDiscussConfigPath();
   const mmsRoutesPath = options.mmsRoutesPath || resolveMmsRoutesPath();
 
   return http.createServer(async (req, res) => {
@@ -189,14 +211,47 @@ export function createConfigServer(options = {}) {
 
     if (pathname === '/api/config' && method === 'GET') {
       const config = readJsonSafe(configPath, {});
-      sendJson(res, 200, { config, path: configPath });
+      const discussConfig = readJsonSafe(discussConfigPath, {});
+      sendJson(res, 200, {
+        config,
+        path: configPath,
+        discuss_config: discussConfig,
+        discuss_path: discussConfigPath,
+      });
       return;
     }
 
     if (pathname === '/api/config' && method === 'POST') {
-      sendJson(res, 403, {
-        error: 'Refusing to auto-modify ~/.hive/config.json. Global config is human-reviewed only; download the JSON, review it manually, then edit the file yourself.',
+      let payload = null;
+      try {
+        const rawBody = await readBody(req);
+        payload = rawBody ? JSON.parse(rawBody) : {};
+      } catch {
+        sendError(res, 400, 'invalid json body');
+        return;
+      }
+
+      const config = payload?.config;
+      if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        sendError(res, 400, 'config object is required');
+        return;
+      }
+      const discussConfig = payload?.discuss_config;
+      if (discussConfig !== undefined && (!discussConfig || typeof discussConfig !== 'object' || Array.isArray(discussConfig))) {
+        sendError(res, 400, 'discuss_config object is required');
+        return;
+      }
+
+      const backupPath = writeJsonWithBackup(configPath, config);
+      const discussBackupPath = discussConfig !== undefined
+        ? writeJsonWithBackup(discussConfigPath, discussConfig)
+        : null;
+      sendJson(res, 200, {
+        ok: true,
         path: configPath,
+        backup_path: backupPath,
+        discuss_path: discussConfig !== undefined ? discussConfigPath : null,
+        discuss_backup_path: discussBackupPath,
       });
       return;
     }
@@ -237,6 +292,7 @@ export async function startConfigServer(options = {}) {
   const url = `http://${host}:${actualPort}`;
   console.log(`\n🐝 Hive Config Server running at ${url}`);
   console.log(`   Config file: ${options.configPath || resolveHiveConfigPath()}`);
+  console.log(`   Discuss file: ${options.discussConfigPath || resolveDiscussConfigPath()}`);
   console.log(`   MMS routes: ${options.mmsRoutesPath || resolveMmsRoutesPath()}`);
   if (!requestedPort) {
     console.log('   Auto-selected an available local port. Use --port <port> to pin one.');

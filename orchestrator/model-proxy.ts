@@ -1,7 +1,7 @@
 // orchestrator/model-proxy.ts — Model name case-restoration + thinking adaptation proxy
 // 1. Claude Code CLI lowercases model names → proxy restores correct casing
 // 2. Some models (MiniMax-M2.7) return "thinking" content blocks → proxy converts to "text"
-// 3. GPT/Gemini/O-series OpenAI-style routes can bridge to chat/completions locally
+// 3. GPT/Gemini/O-series/DeepSeek OpenAI-style routes can bridge to chat/completions locally
 
 import http from 'http';
 import https from 'https';
@@ -9,6 +9,7 @@ import { Transform } from 'stream';
 import { URL } from 'url';
 import { loadMmsRoutes } from './mms-routes-loader.js';
 import {
+  applyAnthropicRequestCompat,
   adaptAnthropicToOpenAI,
   convertResponseToAnthropic,
 } from './openai-bridge.js';
@@ -26,6 +27,10 @@ let proxyServer: http.Server | null = null;
 let proxyPort = 0;
 const caseMap = new Map<string, ModelMapping>();
 
+function needsThinkingCompatibilityShim(modelId: string): boolean {
+  return /^(minimax|deepseek)/i.test(modelId);
+}
+
 export function getModelProxyPort(): number {
   return proxyPort;
 }
@@ -35,14 +40,13 @@ export function isModelProxyRunning(): boolean {
 }
 
 function isGatewayFamilyModel(modelId: string): boolean {
-  return /^(gpt-|gemini-|o[134]-)/i.test(modelId);
+  return /^(gpt-|gemini-|o[134]-|deepseek)/i.test(modelId);
 }
 
 export function inferProxyBridgeMode(modelId: string, baseUrl: string): BridgeMode {
   if (!isGatewayFamilyModel(modelId)) return 'direct';
   try {
     const pathname = new URL(baseUrl).pathname.replace(/\/+$/, '').toLowerCase();
-    if (!pathname || pathname === '/') return 'direct';
     if (pathname.endsWith('/anthropic')) return 'direct';
     return 'openai-chat';
   } catch {
@@ -483,15 +487,16 @@ async function bridgeOpenAIRequest(
   requestPath: string,
   res: http.ServerResponse,
 ): Promise<void> {
+  const compatibleBody = applyAnthropicRequestCompat(parsedBody);
   if (requestPath.includes('/count_tokens')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ input_tokens: estimateAnthropicInputTokens(parsedBody) }));
+    res.end(JSON.stringify({ input_tokens: estimateAnthropicInputTokens(compatibleBody) }));
     return;
   }
 
-  const isStreaming = !!parsedBody.stream;
+  const isStreaming = !!compatibleBody.stream;
   const adapted = adaptAnthropicToOpenAI(
-    { ...parsedBody, stream: true },
+    { ...compatibleBody, stream: true },
     mapping.baseUrl,
     mapping.apiKey,
   );
@@ -522,7 +527,10 @@ async function bridgeOpenAIRequest(
     return;
   }
 
-  const state = createOpenAiBridgeState(parsedBody.model, estimateAnthropicInputTokens(parsedBody));
+  const state = createOpenAiBridgeState(
+    compatibleBody.model,
+    estimateAnthropicInputTokens(compatibleBody),
+  );
   if (isStreaming) {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -621,6 +629,7 @@ function forwardRequest(
   body: string,
   reqHeaders: http.IncomingHttpHeaders,
   isStreaming: boolean,
+  adaptThinking: boolean,
   res: http.ServerResponse,
 ): void {
   const url = new URL(targetUrl);
@@ -649,17 +658,22 @@ function forwardRequest(
       }
 
       if (isStreaming) {
-        // Streaming: pipe through thinking transform
         res.writeHead(fwdRes.statusCode || 502, headers);
-        fwdRes.pipe(createThinkingTransform()).pipe(res);
+        if (adaptThinking) {
+          fwdRes.pipe(createThinkingTransform()).pipe(res);
+        } else {
+          fwdRes.pipe(res);
+        }
       } else {
-        // Non-streaming: buffer, transform, send
         let responseBody = '';
         fwdRes.on('data', (chunk) => { responseBody += chunk; });
         fwdRes.on('end', () => {
-          const adapted = adaptNonStreamingResponse(responseBody);
-          // Fix content-length since body may have changed
-          delete headers['content-length'];
+          const adapted = adaptThinking
+            ? adaptNonStreamingResponse(responseBody)
+            : responseBody;
+          if (adapted !== responseBody) {
+            delete headers['content-length'];
+          }
           res.writeHead(fwdRes.statusCode || 502, headers);
           res.end(adapted);
         });
@@ -723,6 +737,7 @@ export async function ensureModelProxy(): Promise<number> {
 
         // Restore correct model name casing
         parsed.model = mapping.correctName;
+        parsed = applyAnthropicRequestCompat(parsed);
         if (mapping.bridgeMode === 'openai-chat') {
           try {
             await bridgeOpenAIRequest(mapping, parsed, req.url || '/v1/messages', res);
@@ -736,12 +751,14 @@ export async function ensureModelProxy(): Promise<number> {
         }
 
         const targetUrl = resolveProxyTargetUrl(mapping.baseUrl, req.url || '/v1/messages');
+        const adaptThinking = needsThinkingCompatibilityShim(mapping.correctName);
         forwardRequest(
           targetUrl,
           mapping.apiKey,
           JSON.stringify(parsed),
           req.headers,
           !!parsed.stream,
+          adaptThinking,
           res,
         );
       });
@@ -755,7 +772,7 @@ export async function ensureModelProxy(): Promise<number> {
       proxyServer = server;
       console.error(
         `  🔀 Model proxy on :${proxyPort}`
-        + ` (${caseMap.size} models, case + thinking adaptation)`,
+        + ` (${caseMap.size} models, case + selective thinking adaptation)`,
       );
       resolve(proxyPort);
     });

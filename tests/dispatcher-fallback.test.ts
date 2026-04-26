@@ -12,6 +12,8 @@ const {
   resolveFallbackMock,
   ensureStageModelAllowedMock,
   getModelFallbackRoutesMock,
+  loadMmsRoutesMock,
+  listMmsChannelsMock,
   getRegistryMock,
   updateWorkerStatusMock,
   appendWorkerTranscriptEntryMock,
@@ -26,6 +28,8 @@ const {
   resolveFallbackMock: vi.fn(),
   ensureStageModelAllowedMock: vi.fn(),
   getModelFallbackRoutesMock: vi.fn(),
+  loadMmsRoutesMock: vi.fn(),
+  listMmsChannelsMock: vi.fn(),
   getRegistryMock: vi.fn(),
   updateWorkerStatusMock: vi.fn(),
   appendWorkerTranscriptEntryMock: vi.fn(),
@@ -65,6 +69,8 @@ vi.mock('../orchestrator/hive-config.js', async () => {
 
 vi.mock('../orchestrator/mms-routes-loader.js', () => ({
   getModelFallbackRoutes: getModelFallbackRoutesMock,
+  loadMmsRoutes: loadMmsRoutesMock,
+  listMmsChannels: listMmsChannelsMock,
 }));
 
 vi.mock('../orchestrator/model-registry.js', () => ({
@@ -157,6 +163,36 @@ describe('dispatcher same-provider retry', () => {
     loadConfigMock.mockReturnValue({ fallback_worker: 'glm-5-turbo' });
     ensureStageModelAllowedMock.mockReturnValue(undefined);
     getModelFallbackRoutesMock.mockReturnValue([]);
+    loadMmsRoutesMock.mockReturnValue({
+      routes: {
+        'qwen3.6-plus': {
+          provider_id: 'xin',
+          anthropic_base_url: 'http://82.156.121.141:4001',
+          openai_base_url: 'http://82.156.121.141:4001',
+          fallback_routes: [
+            {
+              provider_id: 'newapi-personal-tokyo',
+              anthropic_base_url: 'http://161.33.197.51:4001',
+              openai_base_url: 'http://161.33.197.51:4001',
+            },
+          ],
+        },
+      },
+    });
+    listMmsChannelsMock.mockReturnValue([
+      {
+        id: 'xin',
+        anthropic_base_url: 'http://82.156.121.141:4001',
+        working_url: 'http://82.156.121.141:4001',
+        route_role: 'main',
+      },
+      {
+        id: 'newapi-personal-tokyo',
+        anthropic_base_url: 'http://161.33.197.51:4001',
+        working_url: 'http://161.33.197.51:4001',
+        route_role: 'main',
+      },
+    ]);
     getWorktreeDiffMock.mockResolvedValue({ files: [] });
     createWorktreeMock.mockResolvedValue({ path: '/tmp/worktree-default', branch: 'worker-task' });
     getRegistryMock.mockReturnValue({
@@ -665,6 +701,120 @@ describe('dispatcher runtime fallback', () => {
       })).rejects.toThrow(/Hive executor fallback is disabled|provider_failure/i);
       expect(resolveFallbackMock).not.toHaveBeenCalled();
       expect(safeQueryMock).toHaveBeenCalledTimes(3);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('dispatcher route selection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    safeQueryMock.mockReset();
+    resolveProviderMock.mockImplementation((provider: string, model: string) => ({
+      baseUrl: `http://${provider}/${model}`,
+      apiKey: `key-${provider}-${model}`,
+      providerId: provider,
+    }));
+    buildSdkEnvMock.mockImplementation((model: string, baseUrl?: string, apiKey?: string) => ({
+      ANTHROPIC_MODEL: model,
+      ANTHROPIC_BASE_URL: baseUrl || '',
+      ANTHROPIC_AUTH_TOKEN: apiKey || '',
+    }));
+    quickPingMock.mockResolvedValue({ ok: true, ms: 1 });
+    loadConfigMock.mockReturnValue({
+      fallback_worker: 'glm-5-turbo',
+      model_channel_map: {
+        'qwen3.6-plus': 'newapi-personal-tokyo',
+      },
+    });
+    ensureStageModelAllowedMock.mockReturnValue(undefined);
+    getModelFallbackRoutesMock.mockReturnValue([]);
+    loadMmsRoutesMock.mockReturnValue({
+      routes: {
+        'qwen3.6-plus': {
+          provider_id: 'xin',
+          anthropic_base_url: 'http://82.156.121.141:4001',
+          openai_base_url: 'http://82.156.121.141:4001',
+          fallback_routes: [
+            {
+              provider_id: 'newapi-personal-tokyo',
+              anthropic_base_url: 'http://161.33.197.51:4001',
+              openai_base_url: 'http://161.33.197.51:4001',
+            },
+          ],
+        },
+      },
+    });
+    listMmsChannelsMock.mockReturnValue([
+      {
+        id: 'xin',
+        anthropic_base_url: 'http://82.156.121.141:4001',
+        working_url: 'http://82.156.121.141:4001',
+        route_role: 'main',
+      },
+      {
+        id: 'newapi-personal-tokyo',
+        anthropic_base_url: 'http://161.33.197.51:4001',
+        working_url: 'http://161.33.197.51:4001',
+        route_role: 'main',
+      },
+    ]);
+    getWorktreeDiffMock.mockResolvedValue({ files: [] });
+    createWorktreeMock.mockResolvedValue({ path: '/tmp/worktree-default', branch: 'worker-task' });
+    resolveFallbackMock.mockReturnValue('glm-5-turbo');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('dispatchBatch honors model_channel_map before registry default provider', async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-dispatch-pin-'));
+    safeQueryMock.mockResolvedValueOnce({
+      messages: [makeAssistantMessage('done'), makeSuccessMessage()],
+      exitError: null,
+    });
+
+    const plan = {
+      id: 'plan-pin',
+      goal: 'Verify provider pin',
+      cwd,
+      tasks: [
+        {
+          id: 'task-a',
+          description: 'Create ROUTE_PIN.txt',
+          complexity: 'low' as const,
+          category: 'utils',
+          assigned_model: 'qwen3.6-plus',
+          assignment_reason: 'pin regression',
+          estimated_files: [],
+          acceptance_criteria: ['worker succeeds'],
+          discuss_threshold: 0.5,
+          depends_on: [],
+          review_scale: 'light' as const,
+        },
+      ],
+      execution_order: [['task-a']],
+      context_flow: {},
+      created_at: new Date().toISOString(),
+    };
+
+    const registry = {
+      get: () => ({ provider: 'xin' }),
+    };
+
+    try {
+      const result = await dispatchBatch(plan, registry, {
+        runId: 'run-pin',
+        round: 1,
+      });
+
+      expect(quickPingMock).toHaveBeenCalledWith('qwen3.6-plus', 15_000, 'newapi-personal-tokyo');
+      expect(resolveProviderMock).toHaveBeenCalledWith('newapi-personal-tokyo', 'qwen3.6-plus');
+      expect(result.worker_results).toHaveLength(1);
+      expect(result.worker_results[0]?.requested_provider).toBe('newapi-personal-tokyo');
+      expect(result.worker_results[0]?.provider).toBe('newapi-personal-tokyo');
     } finally {
       fs.rmSync(cwd, { recursive: true, force: true });
     }

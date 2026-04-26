@@ -43,6 +43,7 @@ import {
   ProviderHealthStore,
 } from './provider-resilience.js';
 import { buildWorkerDispatchPrompt } from './worker-dispatch-prompt.js';
+import { resolveConfiguredChannelProvider } from './model-channel-policy.js';
 
 // ── DispatchResult (ERRATA §2) ──
 
@@ -206,6 +207,31 @@ function mergeChangedFiles(primary: string[], extra: string[]): string[] {
 
 function configuredRouteLabel(model: string, provider?: string): string {
   return provider ? `${model}@${provider}` : `${model}@configured-route`;
+}
+
+function resolveDispatchProvider(
+  modelId: string,
+  defaultProvider: string,
+  modelChannelMap: Record<string, string> | undefined,
+): string {
+  const configuredChannel = resolveConfiguredChannelProvider(modelChannelMap, modelId);
+  if (!configuredChannel) {
+    return defaultProvider;
+  }
+
+  if (configuredChannel.status === 'resolved') {
+    return configuredChannel.provider_id;
+  }
+
+  if (configuredChannel.status === 'ambiguous') {
+    throw new Error(
+      `Configured channel selector "${configuredChannel.selector}" for model "${modelId}" is ambiguous: ${configuredChannel.candidates.join(', ')}`,
+    );
+  }
+
+  throw new Error(
+    `Configured channel selector "${configuredChannel.selector}" for model "${modelId}" does not match any MMS channel`,
+  );
 }
 
 function attachWorkerFailureResult(error: unknown, workerResult: WorkerResult): Error {
@@ -994,6 +1020,7 @@ export async function dispatchBatch(
   const worker_results: WorkerResult[] = [];
   const contextCache = new Map<string, ContextPacket>();
   let startGroupIndex = 0;
+  const hiveConfig = loadConfig(plan.cwd);
 
   // Resume: load checkpoint and skip completed groups
   if (runtime.resumePlanId) {
@@ -1045,7 +1072,11 @@ export async function dispatchBatch(
     // Build worker configs — all models dispatched uniformly
     const workerConfigs = tasksInGroup.map(task => {
       const modelCap = registry.get(task.assigned_model);
-      const provider = modelCap?.provider || task.assigned_model;
+      const provider = resolveDispatchProvider(
+        task.assigned_model,
+        modelCap?.provider || task.assigned_model,
+        hiveConfig.model_channel_map,
+      );
 
       const contextInputs = (plan.context_flow[task.id] || [])
         .map(depId => contextCache.get(depId))

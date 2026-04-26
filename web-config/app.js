@@ -9,6 +9,7 @@ const state = {
   step: 0,
   data: null,
   currentConfig: {},
+  currentDiscussConfig: {},
   // Step 2: model selection
   enabledModels: new Set(),
   hiddenModels: new Set(),
@@ -18,10 +19,16 @@ const state = {
   modelChannelOverride: {},
   // Step 4: stage assignment
   stageAssignment: {},
+  stageFallback: {},
+  // Review: hive-discuss default participant config
+  discussDefaultModels: new Set(),
+  discussFallbackModel: '',
   // saved
   saved: false,
   theme: 'light',
 };
+
+const DISCUSS_DEFAULT_MODELS = ['kimi-k2.5', 'qwen3.5-plus', 'glm-5-turbo'];
 
 const STEPS = [
   { id: 'welcome', label: '欢迎', desc: '开始配置 Hive' },
@@ -56,10 +63,11 @@ async function api(path, opts = {}) {
 async function loadData() {
   const [data, configRes] = await Promise.all([
     api('/api/data'),
-    api('/api/config').catch(() => ({ config: {} })),
+    api('/api/config').catch(() => ({ config: {}, discuss_config: {} })),
   ]);
   state.data = data;
   state.currentConfig = configRes.config || {};
+  state.currentDiscussConfig = configRes.discuss_config || {};
   initFromExistingConfig();
 }
 
@@ -95,6 +103,9 @@ function initFromExistingConfig() {
   const mapStage = (key, val) => {
     if (val && val.model && val.model !== 'auto') state.stageAssignment[key] = val.model;
   };
+  const mapStageFallback = (key, val) => {
+    state.stageFallback[key] = typeof val?.fallback === 'string' ? val.fallback : '';
+  };
   mapStage('translator', tiers.translator);
   mapStage('planner', tiers.planner);
   mapStage('executor', tiers.executor);
@@ -102,6 +113,26 @@ function initFromExistingConfig() {
   mapStage('cross_review', tiers.reviewer?.cross_review);
   mapStage('arbitration', tiers.reviewer?.arbitration);
   mapStage('final_review', tiers.reviewer?.final_review);
+  mapStageFallback('translator', tiers.translator);
+  mapStageFallback('planner', tiers.planner);
+  mapStageFallback('executor', tiers.executor);
+  mapStageFallback('discuss', tiers.discuss);
+  mapStageFallback('cross_review', tiers.reviewer?.cross_review);
+  mapStageFallback('arbitration', tiers.reviewer?.arbitration);
+  mapStageFallback('final_review', tiers.reviewer?.final_review);
+
+  const discussCfg = state.currentDiscussConfig || {};
+  const configuredDiscussModels = Array.isArray(discussCfg.default_models) && discussCfg.default_models.length
+    ? discussCfg.default_models
+    : DISCUSS_DEFAULT_MODELS.filter((id) => allModelIds.includes(id));
+  configuredDiscussModels.forEach((id) => {
+    if (typeof id === 'string' && id) state.discussDefaultModels.add(id);
+  });
+  if (typeof discussCfg.fallback_model === 'string' && discussCfg.fallback_model) {
+    state.discussFallbackModel = discussCfg.fallback_model;
+  } else {
+    state.discussFallbackModel = configuredDiscussModels[0] || '';
+  }
 }
 
 // ═══════════════════════════════════════════════
@@ -199,6 +230,82 @@ function getModelChannel(modelId) {
   return state.modelChannelOverride[modelId] || getFamilyDefaultChannel(getModelFamily(modelId)) || defaultCh;
 }
 
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function getStageFallbackValue(stageKey) {
+  return hasOwn(state.stageFallback, stageKey) ? state.stageFallback[stageKey] : '';
+}
+
+function buildStageFallbackOptions(selectedValue, primaryModel) {
+  const readyModels = getModels().filter((m) => isModelReady(m.id));
+  const selected = selectedValue || '';
+  const options = [
+    { value: '', label: '不设置' },
+    { value: 'auto', label: 'auto（系统决定）' },
+  ];
+  const seen = new Set(options.map((item) => item.value));
+
+  readyModels.forEach((m) => {
+    if (m.id === primaryModel || seen.has(m.id)) return;
+    options.push({ value: m.id, label: m.display_name || m.id });
+    seen.add(m.id);
+  });
+
+  if (selected && !seen.has(selected)) {
+    const existing = getModels().find((m) => m.id === selected);
+    options.push({ value: selected, label: `${existing?.display_name || selected}（当前值）` });
+  }
+
+  return options.map((item) => `
+    <option value="${esc(item.value)}" ${item.value === selected ? 'selected' : ''}>${esc(item.label)}</option>
+  `).join('');
+}
+
+function getDiscussCandidateModels() {
+  const knownModels = getModels();
+  const enabledKnown = knownModels.filter((m) => state.enabledModels.has(m.id));
+  const requiredIds = [...state.discussDefaultModels, state.discussFallbackModel].filter(Boolean);
+  const existingIds = new Set(enabledKnown.map((m) => m.id));
+  const extras = requiredIds
+    .filter((id) => !existingIds.has(id))
+    .map((id) => knownModels.find((m) => m.id === id) || {
+      id,
+      display_name: id,
+      primary_provider: '',
+      provider: 'unknown',
+    });
+  return [...enabledKnown, ...extras];
+}
+
+function buildDiscussConfigOutput() {
+  const candidates = getDiscussCandidateModels().map((m) => m.id);
+  const order = getModels().map((m) => m.id);
+  const defaultModels = Array.from(state.discussDefaultModels)
+    .filter((id) => typeof id === 'string' && id)
+    .filter((id, index, arr) => arr.indexOf(id) === index);
+  if (state.discussFallbackModel && !defaultModels.includes(state.discussFallbackModel)) {
+    defaultModels.unshift(state.discussFallbackModel);
+  }
+  defaultModels.sort((a, b) => {
+    const ai = order.indexOf(a);
+    const bi = order.indexOf(b);
+    if (ai === -1 && bi === -1) return a.localeCompare(b);
+    if (ai === -1) return 1;
+    if (bi === -1) return -1;
+    return ai - bi;
+  });
+  const fallbackModel = state.discussFallbackModel && candidates.includes(state.discussFallbackModel)
+    ? state.discussFallbackModel
+    : (defaultModels[0] || '');
+  return {
+    ...state.currentDiscussConfig,
+    default_models: defaultModels,
+    fallback_model: fallbackModel,
+  };
+}
+
 function isModelReady(modelId) {
   if (!state.enabledModels.has(modelId)) return false;
   return !!getModelChannel(modelId);
@@ -287,7 +394,7 @@ function renderWelcome() {
           </div>
           <div style="display:flex;align-items:center;gap:10px;">
             <span style="width:22px;height:22px;border-radius:50%;background:var(--accent-soft);color:var(--accent-hover);display:grid;place-items:center;font-size:11px;font-weight:700;flex-shrink:0;">4</span>
-            <span><strong>人工复核</strong> — 预览完整配置，导出 JSON，并在人工审查后手动更新 ~/.hive/config.json</span>
+            <span><strong>确认保存</strong> — 预览完整配置，直接写入 ~/.hive/config.json，并自动保留 .bak 备份</span>
           </div>
         </div>
       </div>
@@ -503,6 +610,7 @@ function renderStageAssign() {
         ${STAGE_DEFS.map((stage, i) => {
           const assigned = state.stageAssignment[stage.key];
           const model = assigned ? readyModels.find((m) => m.id === assigned) : null;
+          const fallback = getStageFallbackValue(stage.key);
           return `
             <div class="card stage-card animate-in" style="animation-delay:${i * 0.04}s">
               <div class="stage-info">
@@ -511,10 +619,21 @@ function renderStageAssign() {
                 ${model ? renderModelMini(model) : '<div style="font-size:12px;color:var(--text-muted);margin-top:6px;">未分配（将使用 auto）</div>'}
               </div>
               <div>
-                <select class="select" onchange="app.assignStage('${stage.key}', this.value)">
-                  <option value="" ${!state.stageAssignment[stage.key] ? 'selected' : ''}>auto（自动选择）</option>
-                  ${makeModelOptions(stage.key)}
-                </select>
+                <div style="display:grid;gap:10px;">
+                  <div>
+                    <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">主模型</div>
+                    <select class="select" onchange="app.assignStage('${stage.key}', this.value)">
+                      <option value="" ${!state.stageAssignment[stage.key] ? 'selected' : ''}>auto（自动选择）</option>
+                      ${makeModelOptions(stage.key)}
+                    </select>
+                  </div>
+                  <div>
+                    <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;">fallback</div>
+                    <select class="select" onchange="app.setStageFallback('${stage.key}', this.value)">
+                      ${buildStageFallbackOptions(fallback, assigned || '')}
+                    </select>
+                  </div>
+                </div>
                 ${model ? `<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">${renderStrengthChips(model)}</div>` : ''}
               </div>
             </div>
@@ -554,14 +673,21 @@ function renderReview() {
   setPageTitle('确认保存');
   const readyModels = getModels().filter((m) => isModelReady(m.id));
   const config = buildConfigOutput();
+  const discussConfig = buildDiscussConfigOutput();
+  const discussModels = getDiscussCandidateModels();
 
   const stageSummary = STAGE_DEFS.map((s) => {
     const assigned = state.stageAssignment[s.key];
+    const fallback = getStageFallbackValue(s.key);
     const m = assigned ? readyModels.find((x) => x.id === assigned) : null;
+    const fb = fallback ? readyModels.find((x) => x.id === fallback) : null;
     return `
       <div class="summary-item">
         <div class="summary-key">${esc(s.label)}</div>
-        <div class="summary-value">${m ? esc(m.display_name || m.id) : '<span style="color:var(--text-muted);font-weight:500;">auto</span>'}</div>
+        <div class="summary-value">
+          <div>${m ? esc(m.display_name || m.id) : '<span style="color:var(--text-muted);font-weight:500;">auto</span>'}</div>
+          <div style="margin-top:4px;font-size:12px;color:var(--text-muted);">fallback: ${fallback ? esc(fb?.display_name || fallback) : '未设置'}</div>
+        </div>
       </div>
     `;
   }).join('');
@@ -612,24 +738,61 @@ function renderReview() {
         <div class="summary-grid mt-3">${channelSummary}</div>
       </div>
 
+      <div class="card mb-4">
+        <div class="card-title">Hive Discuss 默认模型</div>
+        <div class="card-sub" style="margin-top:8px;">
+          这里只影响 hive-discuss / discuss 默认参与模型，不影响主 Hive runtime 调度。
+        </div>
+        <div style="display:grid;gap:12px;margin-top:14px;">
+          <div>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">默认模型列表</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              ${discussModels.map((m) => `
+                <label class="meta-chip ${state.discussDefaultModels.has(m.id) ? 'ok' : ''}" style="display:inline-flex;align-items:center;gap:8px;padding:8px 10px;cursor:pointer;">
+                  <input
+                    type="checkbox"
+                    ${state.discussDefaultModels.has(m.id) ? 'checked' : ''}
+                    onchange="app.toggleDiscussModel('${esc(m.id)}')"
+                    style="margin:0;"
+                  />
+                  <span>${esc(m.display_name || m.id)}</span>
+                </label>
+              `).join('')}
+            </div>
+          </div>
+          <div>
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">fallback</div>
+            <select class="select" style="min-width:260px;" onchange="app.setDiscussFallback(this.value)">
+              <option value="" ${!state.discussFallbackModel ? 'selected' : ''}>不设置</option>
+              ${discussModels.map((m) => `
+                <option value="${esc(m.id)}" ${state.discussFallbackModel === m.id ? 'selected' : ''}>${esc(m.display_name || m.id)}</option>
+              `).join('')}
+            </select>
+            <div style="margin-top:6px;font-size:12px;color:var(--text-muted);">
+              当前: ${discussConfig.default_models.length ? esc(discussConfig.default_models.join(', ')) : '未设置'}
+            </div>
+          </div>
+        </div>
+      </div>
+
       <details class="collapsible mb-4">
         <summary>查看原始 JSON 配置</summary>
         <div class="collapsible-body">
-          <pre style="font-size:11px;line-height:1.6;overflow:auto;max-height:400px;">${esc(JSON.stringify(config, null, 2))}</pre>
+          <pre style="font-size:11px;line-height:1.6;overflow:auto;max-height:400px;">${esc(JSON.stringify({ config, discuss_config: discussConfig }, null, 2))}</pre>
         </div>
       </details>
 
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
         <button class="btn btn-primary" style="height:44px;padding:0 28px;" onclick="app.saveConfig()">
-          ${state.saved ? '⬇ 重新导出待审 JSON' : '⬇ 导出待审 JSON'}
+          ${state.saved ? '重新写入配置' : '写入配置'}
         </button>
         <button class="btn btn-ghost" onclick="app.downloadConfig()">下载 JSON</button>
       </div>
 
       ${state.saved ? `
         <div class="card mt-4" style="border-color:rgba(34,197,94,0.3);background:rgba(34,197,94,0.06);">
-          <div class="card-title" style="color:var(--ok);">待审配置已导出</div>
-          <div class="card-sub">Hive 不会自动写入 ~/.hive/config.json。请先人工复核导出的 JSON，再手动更新该文件。</div>
+          <div class="card-title" style="color:var(--ok);">配置已写入</div>
+          <div class="card-sub">已更新 ~/.hive/config.json 与 ~/.hive/discuss.json，并自动覆盖刷新同目录下的 .bak 备份。</div>
         </div>
       ` : ''}
     </div>
@@ -642,19 +805,22 @@ function renderReview() {
 function buildConfigOutput() {
   const cfg = { ...state.currentConfig };
   const models = getModels();
+  const fallbackFor = (stageKey, existing) => (
+    hasOwn(state.stageFallback, stageKey) ? state.stageFallback[stageKey] : (existing || '')
+  );
 
   // tiers
   cfg.tiers = {
-    translator: { model: state.stageAssignment.translator || 'auto', fallback: cfg.tiers?.translator?.fallback || '' },
-    planner: { model: state.stageAssignment.planner || 'auto', fallback: cfg.tiers?.planner?.fallback || '' },
-    executor: { model: state.stageAssignment.executor || 'auto', fallback: cfg.tiers?.executor?.fallback || '' },
-    discuss: { model: state.stageAssignment.discuss || 'auto', fallback: cfg.tiers?.discuss?.fallback || '' },
+    translator: { model: state.stageAssignment.translator || 'auto', fallback: fallbackFor('translator', cfg.tiers?.translator?.fallback) },
+    planner: { model: state.stageAssignment.planner || 'auto', fallback: fallbackFor('planner', cfg.tiers?.planner?.fallback) },
+    executor: { model: state.stageAssignment.executor || 'auto', fallback: fallbackFor('executor', cfg.tiers?.executor?.fallback) },
+    discuss: { model: state.stageAssignment.discuss || 'auto', fallback: fallbackFor('discuss', cfg.tiers?.discuss?.fallback) },
     reviewer: {
-      cross_review: { model: state.stageAssignment.cross_review || 'auto', fallback: cfg.tiers?.reviewer?.cross_review?.fallback || '' },
-      arbitration: { model: state.stageAssignment.arbitration || 'auto', fallback: cfg.tiers?.reviewer?.arbitration?.fallback || '' },
-      final_review: { model: state.stageAssignment.final_review || 'auto', fallback: cfg.tiers?.reviewer?.final_review?.fallback || '' },
+      cross_review: { model: state.stageAssignment.cross_review || 'auto', fallback: fallbackFor('cross_review', cfg.tiers?.reviewer?.cross_review?.fallback) },
+      arbitration: { model: state.stageAssignment.arbitration || 'auto', fallback: fallbackFor('arbitration', cfg.tiers?.reviewer?.arbitration?.fallback) },
+      final_review: { model: state.stageAssignment.final_review || 'auto', fallback: fallbackFor('final_review', cfg.tiers?.reviewer?.final_review?.fallback) },
     },
-    reporter: { model: 'auto', fallback: '' },
+    reporter: { model: 'auto', fallback: cfg.tiers?.reporter?.fallback || '' },
   };
 
   // model_channel_map: explicit overrides + family defaults (when different from MMS primary)
@@ -687,7 +853,9 @@ function buildConfigOutput() {
   cfg.high_tier = cfg.tiers.reviewer.final_review.model || cfg.high_tier || '';
   cfg.review_tier = cfg.tiers.reviewer.arbitration.model || cfg.review_tier || '';
   cfg.default_worker = cfg.tiers.executor.model || cfg.default_worker || '';
-  cfg.fallback_worker = cfg.tiers.executor.fallback || cfg.fallback_worker || '';
+  cfg.fallback_worker = cfg.tiers.executor.fallback && cfg.tiers.executor.fallback !== 'auto'
+    ? cfg.tiers.executor.fallback
+    : (cfg.fallback_worker || '');
 
   return cfg;
 }
@@ -853,6 +1021,31 @@ const app = {
     else delete state.modelChannelOverride[id];
     renderContent();
   },
+  toggleDiscussModel(id) {
+    if (state.discussDefaultModels.has(id)) {
+      state.discussDefaultModels.delete(id);
+      if (state.discussFallbackModel === id) {
+        state.discussFallbackModel = Array.from(state.discussDefaultModels)[0] || '';
+      }
+    } else {
+      state.discussDefaultModels.add(id);
+      if (!state.discussFallbackModel) {
+        state.discussFallbackModel = id;
+      }
+    }
+    renderContent();
+  },
+  setDiscussFallback(id) {
+    state.discussFallbackModel = id;
+    if (id) {
+      state.discussDefaultModels.add(id);
+    }
+    renderContent();
+  },
+  setStageFallback(key, value) {
+    state.stageFallback[key] = value;
+    renderContent();
+  },
   assignStage(key, value) {
     if (value) state.stageAssignment[key] = value;
     else delete state.stageAssignment[key];
@@ -866,18 +1059,35 @@ const app = {
     renderContent();
   },
   async saveConfig() {
-    app.downloadConfig();
-    state.saved = true;
-    showToast('已导出配置。请人工复核后再手动更新 ~/.hive/config.json');
-    renderContent();
+    try {
+      const config = buildConfigOutput();
+      const discussConfig = buildDiscussConfigOutput();
+      const result = await api('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config, discuss_config: discussConfig }),
+      });
+      state.saved = true;
+      state.currentConfig = config;
+      state.currentDiscussConfig = discussConfig;
+      const hasBackup = Boolean(result.backup_path || result.discuss_backup_path);
+      const backupText = hasBackup ? '并生成 .bak 备份' : '（首次写入，无旧配置可备份）';
+      showToast(`已写入 Hive setup 配置，${backupText}`);
+      renderContent();
+    } catch (err) {
+      showToast(`保存失败: ${err.message || String(err)}`, 'danger');
+    }
   },
   downloadConfig() {
-    const config = buildConfigOutput();
-    const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
+    const bundle = {
+      config: buildConfigOutput(),
+      discuss_config: buildDiscussConfigOutput(),
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'hive-config.json';
+    a.download = 'hive-config-bundle.json';
     a.click();
     URL.revokeObjectURL(url);
   },

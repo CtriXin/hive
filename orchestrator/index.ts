@@ -82,6 +82,7 @@ export async function main() {
     '--plan',
     '--worker',
     '--model',
+    '--max-rounds',
   ]);
   const positionalArgsAfterCommand: string[] = [];
   for (let i = 1; i < args.length; i += 1) {
@@ -110,7 +111,7 @@ export async function main() {
     console.log('More:');
     console.log('  hive run "Build auth system"');
     console.log('  hive --goal "构建认证系统" --cwd /path --translate');
-    console.log('  hive --plan plan.json --cwd /path');
+    console.log('  hive --plan plan.json --cwd /path [--dry-run|--plan-only|--no-dispatch]');
     console.log('  hive status');
     console.log('  hive steer');
     console.log('  hive workers');
@@ -1041,9 +1042,19 @@ export async function main() {
 
     const registry = new (ModelRegistry as any)();
     planJson.cwd = cwd;
-    const plan = buildPlanFromClaudeOutput(planJson);
+    const plan = buildPlanFromClaudeOutput(planJson, cwd);
     const allowAutoMerge = args.includes('--auto-merge') ? true : undefined;
     const maxRounds = Number(getFlag('--max-rounds') || 6);
+    const parseOnly = args.includes('--dry-run') || args.includes('--parse-only');
+    const planOnly = args.includes('--plan-only') || args.includes('--no-dispatch') || maxRounds <= 0;
+
+    console.log(`\n📋 Plan: ${plan.tasks.length} tasks`);
+    console.log(`📋 Groups: ${plan.execution_order.map((g: string[]) => `[${g.join(',')}]`).join(' → ')}\n`);
+    if (parseOnly) {
+      console.log('🧪 dry-run: plan parsed successfully; no run artifacts written and no workers dispatched.');
+      return;
+    }
+
     const { spec, state } = bootstrapRun({
       goal: plan.goal,
       cwd,
@@ -1054,8 +1065,20 @@ export async function main() {
     saveRunPlan(cwd, spec.id, plan);
     saveRunState(cwd, state);
 
-    console.log(`\n📋 Plan: ${plan.tasks.length} tasks`);
-    console.log(`📋 Groups: ${plan.execution_order.map((g: string[]) => `[${g.join(',')}]`).join(' → ')}\n`);
+    if (planOnly) {
+      state.status = 'done';
+      state.next_action = {
+        kind: 'finalize',
+        reason: 'Plan-only: parsed and persisted plan without worker dispatch.',
+        task_ids: [],
+        instructions: 'Re-run without --plan-only/--no-dispatch/--max-rounds 0 when you are ready to dispatch workers.',
+      };
+      state.final_summary = `Plan-only dry run completed: ${plan.tasks.length} task(s) parsed; worker dispatch skipped.`;
+      saveRunState(cwd, state);
+      console.log(`🧪 plan-only run: ${spec.id}`);
+      console.log('✅ no workers dispatched');
+      return;
+    }
 
     const execution = await executeRun(spec, state);
     const result = execution.result;

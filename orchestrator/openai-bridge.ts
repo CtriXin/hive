@@ -30,6 +30,19 @@ export interface AdaptedOpenAIRequest {
   body: string;
 }
 
+export function applyAnthropicRequestCompat(anthropicBody: any): any {
+  const modelId = typeof anthropicBody?.model === 'string' ? anthropicBody.model : '';
+  if (!/^deepseek/i.test(modelId)) return anthropicBody;
+
+  // DeepSeek V4 defaults to thinking mode on some routes. Hive's current
+  // Claude Code SDK loop does not replay reasoning_content across tool turns,
+  // so force non-thinking mode for stable multi-turn/tool execution.
+  return {
+    ...anthropicBody,
+    thinking: { type: 'disabled' },
+  };
+}
+
 export function resolveOpenAIChatTargetUrl(baseUrl: string): string {
   const normalizedBase = baseUrl.replace(/\/$/, '');
   const url = new URL(normalizedBase);
@@ -111,27 +124,29 @@ export function adaptAnthropicToOpenAI(
   openaiBaseUrl: string,
   apiKey: string,
 ): AdaptedOpenAIRequest {
+  const compatibleAnthropicBody = applyAnthropicRequestCompat(anthropicBody);
   const normalizedBaseUrl = openaiBaseUrl.replace(/\/$/, '');
   const openaiBody: any = {
-    model: anthropicBody.model,
-    messages: convertMessages(anthropicBody.messages || []),
-    max_tokens: anthropicBody.max_tokens,
-    temperature: anthropicBody.temperature,
-    stream: anthropicBody.stream || false,
+    model: compatibleAnthropicBody.model,
+    messages: convertMessages(compatibleAnthropicBody.messages || []),
+    max_tokens: compatibleAnthropicBody.max_tokens,
+    temperature: compatibleAnthropicBody.temperature,
+    stream: compatibleAnthropicBody.stream || false,
+    thinking: compatibleAnthropicBody.thinking,
   };
 
-  if (anthropicBody.system) {
-    const systemContent = typeof anthropicBody.system === 'string'
-      ? anthropicBody.system
-      : (anthropicBody.system as any[]).map((s: any) => s.text).join('\n');
+  if (compatibleAnthropicBody.system) {
+    const systemContent = typeof compatibleAnthropicBody.system === 'string'
+      ? compatibleAnthropicBody.system
+      : (compatibleAnthropicBody.system as any[]).map((s: any) => s.text).join('\n');
     openaiBody.messages.unshift({
       role: 'system',
       content: systemContent,
     });
   }
 
-  if (anthropicBody.tools?.length > 0) {
-    openaiBody.tools = convertTools(anthropicBody.tools);
+  if (compatibleAnthropicBody.tools?.length > 0) {
+    openaiBody.tools = convertTools(compatibleAnthropicBody.tools);
   }
 
   return {

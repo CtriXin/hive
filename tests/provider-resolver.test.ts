@@ -425,6 +425,37 @@ describe('provider-resolver', () => {
       fetchMock.mockRestore();
     });
 
+    it('pings deepseek plain-host routes via /chat/completions', async () => {
+      mockResolvedRoute = {
+        modelId: 'deepseek-v4-flash',
+        route: {
+          anthropic_base_url: 'http://127.0.0.1:4001',
+          api_key: 'deepseek-key',
+          provider_id: 'newapi-personal-tokyo',
+        },
+      };
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        status: 200,
+        ok: true,
+      } as any);
+
+      const result = await quickPing('deepseek-v4-flash', 1000, 'newapi-personal-tokyo');
+
+      expect(result.ok).toBe(true);
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://127.0.0.1:4001/v1/chat/completions',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            Authorization: 'Bearer deepseek-key',
+            'x-api-key': 'deepseek-key',
+          }),
+        }),
+      );
+
+      fetchMock.mockRestore();
+    });
+
     it('pings OpenAI-compatible domestic routes via /chat/completions', async () => {
       mockResolvedRoute = {
         modelId: 'glm-5-turbo',
@@ -465,6 +496,7 @@ describe('provider-resolver', () => {
         ['gpt-5.4', 'openai'],
         ['gemini-2.5-pro', 'gemini'],
         ['o3-mini', 'openai'],
+        ['deepseek-v4-flash', 'newapi-personal-tokyo'],
       ] as const;
       const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
         status: 200,

@@ -10,6 +10,10 @@ import type {
   PolicyHook,
 } from '../orchestrator/types.js';
 
+const { resolveConfiguredChannelProviderMock } = vi.hoisted(() => ({
+  resolveConfiguredChannelProviderMock: vi.fn(() => null),
+}));
+
 // ── Mock external boundaries only ──────────────────────────────────────
 // Core control flow (Phase 4 decision matrix, merge gating, state transitions)
 // runs REAL against these mocked external surfaces.
@@ -83,6 +87,10 @@ vi.mock('../orchestrator/hive-config.js', () => ({
     },
   })),
   recordSpending: vi.fn(() => null),
+}));
+
+vi.mock('../orchestrator/model-channel-policy.js', () => ({
+  resolveConfiguredChannelProvider: resolveConfiguredChannelProviderMock,
 }));
 
 vi.mock('../orchestrator/loop-progress-store.js', () => ({
@@ -377,6 +385,8 @@ function setupCommonMocks() {
 describe('executeRun() repair flow integration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resolveConfiguredChannelProviderMock.mockReset();
+    resolveConfiguredChannelProviderMock.mockReturnValue(null);
     // Plan is pre-loaded (skip planning phase)
     vi.mocked(loadRunPlan).mockReturnValue(mockPlan);
     vi.mocked(loadRunResult).mockReturnValue(null);
@@ -667,6 +677,58 @@ describe('executeRun() repair flow integration', () => {
     }));
     expect(state.next_action?.kind).toBe('finalize');
     expect(state.merged_task_ids).toContain('task-a');
+  });
+
+  it('repair round honors model_channel_map when choosing provider', async () => {
+    const spec = makeSpec({ max_rounds: 2 });
+
+    vi.mocked(loadConfig).mockReturnValue({
+      high_tier: 'upper-model',
+      default_worker: 'test-model',
+      fallback_worker: 'glm-5-turbo',
+      model_channel_map: {
+        'test-model': 'newapi-personal-tokyo',
+      },
+      tiers: {
+        executor: { model: 'test-model', fallback: 'glm-5-turbo' },
+      },
+    } as any);
+    resolveConfiguredChannelProviderMock.mockImplementation((_map: unknown, modelId: string) => (
+      modelId === 'test-model'
+        ? {
+          pattern: 'test-model',
+          selector: 'newapi-personal-tokyo',
+          status: 'resolved',
+          provider_id: 'newapi-personal-tokyo',
+          matched_by: 'provider_id',
+          option: {
+            provider_id: 'newapi-personal-tokyo',
+            display_name: 'newapi-personal-tokyo',
+            aliases: ['newapi-personal-tokyo'],
+            route_role: 'main',
+          },
+        }
+        : null
+    ));
+
+    mockVerificationSequence(
+      smokeFail(),
+      smokePass(),
+    );
+    mockReviewSequence(
+      makeReviewResult('task-a', true),
+      makeReviewResult('task-a', true),
+    );
+
+    const initialState = makeInitialState(spec);
+    await executeRun(spec, initialState);
+
+    expect(spawnWorker).toHaveBeenCalledWith(expect.objectContaining({
+      taskId: 'task-a',
+      model: 'test-model',
+      provider: 'newapi-personal-tokyo',
+      assignedModel: 'test-model',
+    }));
   });
 
   it('merge gating blocks when allow_auto_merge is false', async () => {

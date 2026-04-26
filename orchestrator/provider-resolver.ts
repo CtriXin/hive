@@ -102,7 +102,7 @@ function assertDirectClaudeRoute(
 }
 
 function isGatewayFamilyModel(modelId: string): boolean {
-  return /^(gpt-|gemini-|o[134]-)/i.test(normalizeModelId(modelId));
+  return /^(gpt-|gemini-|o[134]-|deepseek)/i.test(normalizeModelId(modelId));
 }
 
 function routeLooksDirectAnthropic(baseUrl: string): boolean {
@@ -110,6 +110,16 @@ function routeLooksDirectAnthropic(baseUrl: string): boolean {
   try {
     const pathname = new URL(baseUrl).pathname.replace(/\/+$/, '').toLowerCase();
     return pathname === '' || pathname === '/' || pathname.endsWith('/anthropic');
+  } catch {
+    return /\/anthropic\/?$/i.test(baseUrl);
+  }
+}
+
+function routeExplicitlyAnthropic(baseUrl: string): boolean {
+  if (!baseUrl) return false;
+  try {
+    const pathname = new URL(baseUrl).pathname.replace(/\/+$/, '').toLowerCase();
+    return pathname.endsWith('/anthropic');
   } catch {
     return /\/anthropic\/?$/i.test(baseUrl);
   }
@@ -487,7 +497,8 @@ export async function quickPing(
     try {
       const resolved = resolveProvider(providerId || '', canonicalModelId);
       const normalizedBaseUrl = resolved.baseUrl.replace(/\/+$/, '');
-      if (!routeLooksDirectAnthropic(normalizedBaseUrl)) {
+      if (!routeLooksDirectAnthropic(normalizedBaseUrl)
+        || (isGatewayFamilyModel(canonicalModelId) && !routeExplicitlyAnthropic(normalizedBaseUrl))) {
         url = resolveOpenAIChatTargetUrl(normalizedBaseUrl);
       } else {
         url = normalizedBaseUrl.replace(/\/v1\/?$/, '') + '/v1/messages';

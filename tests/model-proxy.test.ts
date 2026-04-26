@@ -58,6 +58,11 @@ describe('model-proxy target URL normalization', () => {
     expect(inferProxyBridgeMode('gpt-5.4', 'http://127.0.0.1:19300/openai')).toBe('openai-chat');
   });
 
+  it('routes deepseek plain-host routes through openai-chat bridge mode', () => {
+    expect(inferProxyBridgeMode('deepseek-v4-flash', 'http://127.0.0.1:4001')).toBe('openai-chat');
+    expect(inferProxyBridgeMode('deepseek-v4-flash', 'http://127.0.0.1:4001/anthropic')).toBe('direct');
+  });
+
   it('keeps direct anthropic routes in passthrough mode', () => {
     expect(inferProxyBridgeMode('gpt-5.4', 'https://relay.example.com/anthropic')).toBe('direct');
     expect(inferProxyBridgeMode('kimi-for-coding', 'https://relay.example.com/openai')).toBe('direct');
@@ -194,5 +199,200 @@ describe('model-proxy target URL normalization', () => {
         output_tokens: 1,
       },
     });
+  });
+
+  it('forces deepseek OpenAI bridge requests into disabled thinking mode', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-model-proxy-'));
+    const routesPath = path.join(tempRoot, 'model-routes.json');
+    let upstreamBody = '';
+    const upstream = http.createServer((req, res) => {
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => { upstreamBody += chunk; });
+      req.on('end', () => {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+        });
+        res.write('data: {"id":"chunk-1","model":"deepseek-v4-flash","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}\n\n');
+        res.write('data: {"id":"chunk-2","model":"deepseek-v4-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":1}}\n\n');
+        res.end('data: [DONE]\n\n');
+      });
+    });
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamPort = (upstream.address() as any).port;
+    const upstreamBaseUrl = `http://127.0.0.1:${upstreamPort}/openai`;
+    fs.writeFileSync(routesPath, JSON.stringify({
+      version: 1,
+      generated_at: new Date().toISOString(),
+      routes: {
+        'deepseek-v4-flash': {
+          primary: {
+            provider_id: 'test-openai',
+            anthropic_base_url: upstreamBaseUrl,
+            openai_base_url: upstreamBaseUrl,
+            api_key: 'bridge-key',
+          },
+        },
+      },
+    }));
+    process.env.MMS_ROUTES_PATH = routesPath;
+
+    await ensureModelProxy();
+    registerModelProxyRoute('deepseek-v4-flash', upstreamBaseUrl, 'bridge-key', 'openai-chat');
+
+    const resp = await fetch(`http://127.0.0.1:${getModelProxyPort()}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'deepseek-v4-flash',
+        max_tokens: 16,
+        stream: false,
+        messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
+      }),
+    });
+
+    const payload = await resp.json();
+    await new Promise<void>((resolve, reject) => upstream.close((err) => err ? reject(err) : resolve()));
+
+    expect(resp.status).toBe(200);
+    expect(JSON.parse(upstreamBody).thinking).toEqual({ type: 'disabled' });
+    expect(payload).toMatchObject({
+      content: [{ type: 'text', text: 'OK' }],
+      model: 'deepseek-v4-flash',
+    });
+  });
+
+  it('adapts deepseek direct thinking blocks into text for multi-turn compatibility', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-model-proxy-'));
+    const routesPath = path.join(tempRoot, 'model-routes.json');
+    let upstreamBody = '';
+    const upstream = http.createServer((req, res) => {
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => { upstreamBody += chunk; });
+      req.on('end', () => {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          'Connection': 'keep-alive',
+        });
+        res.write('event: content_block_start\n');
+        res.write('data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":"sig-1"}}\n\n');
+        res.write('event: content_block_delta\n');
+        res.write('data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step-1"}}\n\n');
+        res.end('event: message_stop\ndata: {"type":"message_stop"}\n\n');
+      });
+    });
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamPort = (upstream.address() as any).port;
+    const upstreamBaseUrl = `http://127.0.0.1:${upstreamPort}`;
+    fs.writeFileSync(routesPath, JSON.stringify({
+      version: 1,
+      generated_at: new Date().toISOString(),
+      routes: {
+        'deepseek-v3': {
+          primary: {
+            provider_id: 'newapi',
+            anthropic_base_url: upstreamBaseUrl,
+            api_key: 'deepseek-key',
+          },
+        },
+      },
+    }));
+    process.env.MMS_ROUTES_PATH = routesPath;
+
+    await ensureModelProxy();
+    registerModelProxyRoute('deepseek-v3', upstreamBaseUrl, 'deepseek-key', 'direct');
+
+    const resp = await fetch(`http://127.0.0.1:${getModelProxyPort()}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'deepseek-v3',
+        max_tokens: 16,
+        stream: true,
+        messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
+      }),
+    });
+
+    const payload = await resp.text();
+    await new Promise<void>((resolve, reject) => upstream.close((err) => err ? reject(err) : resolve()));
+
+    expect(resp.status).toBe(200);
+    expect(JSON.parse(upstreamBody).thinking).toEqual({ type: 'disabled' });
+    expect(payload).toContain('"type":"text"');
+    expect(payload).toContain('"type":"text_delta"');
+    expect(payload).not.toContain('"type":"thinking_delta"');
+    expect(payload).not.toContain('"signature":"sig-1"');
+  });
+
+  it('keeps MiniMax direct routes on compatibility shim', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-model-proxy-'));
+    const routesPath = path.join(tempRoot, 'model-routes.json');
+    const upstream = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          'Connection': 'keep-alive',
+        });
+        res.write('event: content_block_start\n');
+        res.write('data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":"sig-mm"}}\n\n');
+        res.write('event: content_block_delta\n');
+        res.write('data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"mm-step"}}\n\n');
+        res.end('event: message_stop\ndata: {"type":"message_stop"}\n\n');
+      });
+    });
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamPort = (upstream.address() as any).port;
+    const upstreamBaseUrl = `http://127.0.0.1:${upstreamPort}`;
+    fs.writeFileSync(routesPath, JSON.stringify({
+      version: 1,
+      generated_at: new Date().toISOString(),
+      routes: {
+        'MiniMax-M2.7': {
+          primary: {
+            provider_id: 'newapi',
+            anthropic_base_url: upstreamBaseUrl,
+            api_key: 'minimax-key',
+          },
+        },
+      },
+    }));
+    process.env.MMS_ROUTES_PATH = routesPath;
+
+    await ensureModelProxy();
+    registerModelProxyRoute('MiniMax-M2.7', upstreamBaseUrl, 'minimax-key', 'direct');
+
+    const resp = await fetch(`http://127.0.0.1:${getModelProxyPort()}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'MiniMax-M2.7',
+        max_tokens: 16,
+        stream: true,
+        messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
+      }),
+    });
+
+    const payload = await resp.text();
+    await new Promise<void>((resolve, reject) => upstream.close((err) => err ? reject(err) : resolve()));
+
+    expect(resp.status).toBe(200);
+    expect(payload).toContain('"type":"text"');
+    expect(payload).toContain('"type":"text_delta"');
+    expect(payload).not.toContain('"signature":"sig-mm"');
+    expect(payload).not.toContain('"type":"thinking_delta"');
   });
 });

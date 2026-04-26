@@ -81,6 +81,7 @@ import {
   resolveEffectiveRunModelPolicy,
   type RunModelPolicyPatch,
 } from './run-model-policy.js';
+import { resolveConfiguredChannelProvider } from './model-channel-policy.js';
 
 // ── Options & Result ──
 
@@ -120,6 +121,31 @@ interface MergeBlocker {
   kind: 'scope_violation' | 'overlap_conflict' | 'hook_failed' | 'merge_conflict';
   reason: string;
   files: string[];
+}
+
+function resolvePinnedProviderForRun(
+  cwd: string,
+  modelId: string,
+  defaultProvider: string,
+): string {
+  const configuredChannel = resolveConfiguredChannelProvider(loadConfig(cwd).model_channel_map, modelId);
+  if (!configuredChannel) {
+    return defaultProvider;
+  }
+
+  if (configuredChannel.status === 'resolved') {
+    return configuredChannel.provider_id;
+  }
+
+  if (configuredChannel.status === 'ambiguous') {
+    throw new Error(
+      `Configured channel selector "${configuredChannel.selector}" for model "${modelId}" is ambiguous: ${configuredChannel.candidates.join(', ')}`,
+    );
+  }
+
+  throw new Error(
+    `Configured channel selector "${configuredChannel.selector}" for model "${modelId}" does not match any MMS channel`,
+  );
 }
 
 interface MergePassResult {
@@ -1169,6 +1195,11 @@ async function runRepairRound(
       : repairPrompt;
     const repairModel = replacement.modelId;
     const modelCap = registry.get(repairModel) || registry.get(task.assigned_model);
+    const repairProvider = resolvePinnedProviderForRun(
+      plan.cwd,
+      repairModel,
+      modelCap?.provider || repairModel,
+    );
     const repairNotePrefix = replacement.strategy === 'original'
       ? undefined
       : `review replacement via ${replacement.strategy} model ${repairModel}`;
@@ -1177,7 +1208,7 @@ async function runRepairRound(
     const workerResult = await spawnWorker({
       taskId: task.id,
       model: repairModel,
-      provider: modelCap?.provider || repairModel,
+      provider: repairProvider,
       prompt: fullRepairPrompt,
       cwd: plan.cwd,
       worktree: true,

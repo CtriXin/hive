@@ -1,4 +1,4 @@
-import type { TaskPlan, SubTask, Complexity } from './types.js';
+import type { TaskPlan, SubTask, Complexity, TaskExecutionContract } from './types.js';
 import { loadTaskVerificationRules, suggestVerificationProfile } from './project-policy.js';
 import { loadConfig } from './hive-config.js';
 import { selectPromptPolicy } from './prompt-policy.js';
@@ -20,8 +20,9 @@ Do NOT call plan_tasks or any other tool. Just output raw JSON text directly.
 4. **Parallelism**: Tasks that work on different files can be done in parallel
 5. **Dependencies**: Only specify if absolutely necessary
 6. **verification_profile**: Optional. Only include when the repo exposes a matching rule from .hive/rules/<id>.md
-7. **Executable tasks only**: Every task must create or modify at least one project file listed in "estimated_files"
-8. **No read-only tasks**: Do NOT emit research-only, review-only, or verification-only tasks like "review artifacts" or "verify no files changed"; fold that work into an editing task's acceptance criteria instead
+7. **Executable tasks only**: Every implementation task must create or modify at least one project file listed in "estimated_files"
+8. **No read-only tasks by default**: Do NOT emit research-only, review-only, or verification-only tasks unless they are explicitly marked execution_contract="observe_only"; otherwise fold that work into an editing task's acceptance criteria
+9. **execution_contract**: Optional. Use "observe_only" for no-diff verification tasks and "reconcile_if_needed" when the worker should patch only if drift is found.
 
 ## Categories:
 schema, utils, api, tests, security, docs, config, algorithms, CRUD, i18n, refactor
@@ -38,6 +39,7 @@ schema, utils, api, tests, security, docs, config, algorithms, CRUD, i18n, refac
       "estimated_files": ["file1.ts", "file2.ts"],
       "acceptance_criteria": ["criterion 1", "criterion 2"],
       "verification_profile": "optional-rule-id",
+      "execution_contract": "implementation|observe_only|reconcile_if_needed",
       "depends_on": ["task-id-if-needed"]
     }
   ]
@@ -54,7 +56,10 @@ const READ_ONLY_TASK_PATTERNS = [
   /no files modified/i,
 ];
 
-function isReadOnlyTask(task: Pick<SubTask, 'description' | 'acceptance_criteria'>): boolean {
+function isReadOnlyTask(task: Pick<SubTask, 'description' | 'acceptance_criteria' | 'execution_contract'>): boolean {
+  if (task.execution_contract === 'observe_only') {
+    return false;
+  }
   const text = [task.description, ...task.acceptance_criteria].join('\n');
   return READ_ONLY_TASK_PATTERNS.some((pattern) => pattern.test(text));
 }
@@ -128,6 +133,10 @@ export function buildPlanFromClaudeOutput(claudeOutput: any, cwd?: string): Task
       ? task.verification_profile.trim()
       : undefined;
     const estimatedFiles = task.estimated_files || [];
+    const validExecutionContracts: TaskExecutionContract[] = ['implementation', 'observe_only', 'reconcile_if_needed'];
+    const executionContract = typeof task.execution_contract === 'string' && validExecutionContracts.includes(task.execution_contract)
+      ? task.execution_contract
+      : undefined;
     const partialTask = {
       id: task.id,
       description: task.description,
@@ -139,6 +148,7 @@ export function buildPlanFromClaudeOutput(claudeOutput: any, cwd?: string): Task
       discuss_threshold: getDiscussThreshold(task.complexity),
       depends_on: task.depends_on || [],
       review_scale: 'auto' as const,
+      execution_contract: executionContract,
     };
     const assignedModel = typeof task.assigned_model === 'string' && task.assigned_model.trim()
       ? task.assigned_model.trim()
@@ -163,7 +173,7 @@ export function buildPlanFromClaudeOutput(claudeOutput: any, cwd?: string): Task
   const plan: TaskPlan = {
     id: `plan-${Date.now()}`,
     goal: rawGoal || '(planner goal omitted)',
-    cwd: process.cwd(),
+    cwd: runtimeCwd,
     tasks,
     execution_order: buildExecutionOrder(tasks),
     context_flow: buildContextFlow(tasks),

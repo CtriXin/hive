@@ -8,6 +8,7 @@ import { createConfigServer, loadMmsData, startConfigServer } from '../web-confi
 
 const TMP_ROOT = path.join(os.tmpdir(), 'hive-web-config-server-test');
 const CONFIG_PATH = path.join(TMP_ROOT, '.hive', 'config.json');
+const DISCUSS_CONFIG_PATH = path.join(TMP_ROOT, '.hive', 'discuss.json');
 const MMS_ROUTES_PATH = path.join(TMP_ROOT, '.config', 'mms', 'model-routes.json');
 
 function resetDir(): void {
@@ -43,6 +44,10 @@ describe('web-config server', () => {
         'kimi-for-coding': 'newapi-personal-tokyo',
       },
     });
+    writeJson(DISCUSS_CONFIG_PATH, {
+      default_models: ['kimi-for-coding', 'glm-5-turbo'],
+      fallback_model: 'kimi-for-coding',
+    });
     writeJson(MMS_ROUTES_PATH, {
       version: 1,
       generated_at: '2026-04-21T00:00:00.000Z',
@@ -75,6 +80,7 @@ describe('web-config server', () => {
 
     server = createConfigServer({
       configPath: CONFIG_PATH,
+      discussConfigPath: DISCUSS_CONFIG_PATH,
       mmsRoutesPath: MMS_ROUTES_PATH,
       rootDir: process.cwd(),
       staticDir: path.join(process.cwd(), 'web-config'),
@@ -110,10 +116,12 @@ describe('web-config server', () => {
     expect(html).toContain('Hive 配置中心');
   });
 
-  it('reads config and refuses to auto-write global config through api', async () => {
+  it('writes config through api and creates a .bak backup', async () => {
     const before = await fetch(`${baseUrl}/api/config`).then((res) => res.json());
     expect(before.path).toBe(CONFIG_PATH);
+    expect(before.discuss_path).toBe(DISCUSS_CONFIG_PATH);
     expect(before.config.tiers.planner.model).toBe('kimi-for-coding');
+    expect(before.discuss_config.default_models).toEqual(['kimi-for-coding', 'glm-5-turbo']);
 
     const save = await fetch(`${baseUrl}/api/config`, {
       method: 'POST',
@@ -123,26 +131,65 @@ describe('web-config server', () => {
           tiers: { planner: { model: 'gpt-5.4', fallback: 'auto' } },
           model_channel_map: { 'gpt-5.4': 'uscrsopenai' },
         },
+        discuss_config: {
+          default_models: ['gpt-5.4', 'kimi-for-coding'],
+          fallback_model: 'gpt-5.4',
+        },
       }),
     });
 
-    expect(save.status).toBe(403);
+    expect(save.status).toBe(200);
     await expect(save.json()).resolves.toMatchObject({
+      ok: true,
       path: CONFIG_PATH,
+      backup_path: `${CONFIG_PATH}.bak`,
+      discuss_path: DISCUSS_CONFIG_PATH,
+      discuss_backup_path: `${DISCUSS_CONFIG_PATH}.bak`,
     });
     const saved = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8')) as Record<string, unknown>;
-    expect((saved.tiers as { planner: { model: string } }).planner.model).toBe('kimi-for-coding');
+    expect((saved.tiers as { planner: { model: string } }).planner.model).toBe('gpt-5.4');
+    const backup = JSON.parse(fs.readFileSync(`${CONFIG_PATH}.bak`, 'utf-8')) as Record<string, unknown>;
+    expect((backup.tiers as { planner: { model: string } }).planner.model).toBe('kimi-for-coding');
+    const discussSaved = JSON.parse(fs.readFileSync(DISCUSS_CONFIG_PATH, 'utf-8')) as Record<string, unknown>;
+    expect(discussSaved.default_models).toEqual(['gpt-5.4', 'kimi-for-coding']);
+    const discussBackup = JSON.parse(fs.readFileSync(`${DISCUSS_CONFIG_PATH}.bak`, 'utf-8')) as Record<string, unknown>;
+    expect(discussBackup.default_models).toEqual(['kimi-for-coding', 'glm-5-turbo']);
   });
 
-  it('still refuses write requests even if body is malformed', async () => {
+  it('rejects malformed json body', async () => {
     const res = await fetch(`${baseUrl}/api/config`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: '{bad json',
     });
 
-    expect(res.status).toBe(403);
-    await expect(res.json()).resolves.toMatchObject({ path: CONFIG_PATH });
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toMatchObject({ error: 'invalid json body' });
+  });
+
+  it('rejects missing config object in write request', async () => {
+    const res = await fetch(`${baseUrl}/api/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toMatchObject({ error: 'config object is required' });
+  });
+
+  it('rejects malformed discuss_config object', async () => {
+    const res = await fetch(`${baseUrl}/api/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        config: { tiers: {} },
+        discuss_config: 'bad',
+      }),
+    });
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toMatchObject({ error: 'discuss_config object is required' });
   });
 
   it('returns api data with mms metadata', async () => {
@@ -159,6 +206,7 @@ describe('web-config server', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const autoServer = await startConfigServer({
       configPath: CONFIG_PATH,
+      discussConfigPath: DISCUSS_CONFIG_PATH,
       mmsRoutesPath: MMS_ROUTES_PATH,
       rootDir: process.cwd(),
       staticDir: path.join(process.cwd(), 'web-config'),

@@ -50,6 +50,8 @@ Keep repo reality:
 - `current.md` remains existing top-level truth panel
 - no `.ai/handoff/current` path is introduced
 
+`packet.json` is the canonical machine entrypoint. If a task also has a task-specific packet, `packet.json` must either duplicate the active packet or point to it clearly. Do not leave `packet.json` on an old task while asking workers to read it first.
+
 ## Surface roles
 
 - `packet.json` — primary machine handoff surface for worker dispatch
@@ -128,6 +130,21 @@ When using packet-first dispatch, worker read order should be:
 4. task-specific file refs
 5. `human-progress.md` only if human/progress context is needed
 6. only then raw artifacts if still needed
+
+## Multi-Session Safety
+
+`current.md` can conflict when multiple sessions run at once because it is intentionally overwritten as the newest top-level truth.
+
+Rules:
+
+- one top-level owner writes `current.md`
+- parallel sessions write `progress/<task-id>.md` or `.ai/runs/<run-id>/...`
+- all writebacks prepend compact entries to `handoff.md`
+- every writeback records `agent`, `cli`, `model`, `task_id/run_id`, validation, and next action
+- a session that changes the active packet must update `packet.json`
+- if two sessions disagree, `handoff.md` preserves history and `current.md` should name the current owner
+
+This keeps `current.md` useful without pretending it is concurrency-safe storage.
 
 ## Failure handling
 

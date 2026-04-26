@@ -53,10 +53,41 @@ Use these together:
 - `packet.json` — machine handoff
 - `human-progress.md` — human visible run state
 
+## Required Identity Fields
+
+Every handoff surface that may be read by another model must record:
+
+- `owner`
+- `cli`
+- `model`
+- `task_id` or `run_id`
+- timestamp
+- status
+- next action
+
+For Markdown handoffs, put these in the top entry header or the first few lines.
+For JSON packets, keep them as top-level fields.
+
 ## Ownership
 
 One task, one owner at a time.
 Do not silently take over another worker's task without recording it.
+
+## Multi-Session Safety
+
+`current.md` is a single top-level truth panel, not an append-only collaboration log.
+
+If multiple sessions are active:
+
+- only the active owner of the top-level task should overwrite `current.md`
+- other sessions must write task-local status under `./.ai/plan/progress/<task-id>.md` or `.ai/runs/<run-id>/`
+- all sessions may prepend to `handoff.md`, but each entry must include `agent/cli/model/task_id`
+- `packet.json` should point to the currently active handoff packet or duplicate it
+- task-specific packets such as `moebius-v2-packet.json` are allowed, but `packet.json` must not remain stale
+
+If a session needs to take over `current.md`, it must record the handoff in `handoff.md` first.
+
+Use `python3 scripts/handoff_current.py status|claim|audit` to make ownership visible. See `docs/HIVE_HANDOFF_RUNTIME_GUARD_20260425.md`.
 
 ## Validation
 

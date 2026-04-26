@@ -55,7 +55,7 @@ curl -fsSL https://raw.githubusercontent.com/CtriXin/hive/main/scripts/clean-ins
 > 安装后会注册全局命令 `hive` / `hive-config`；首次安装如果当前 shell 还没刷新，重开终端或执行 `source ~/.zshrc`。
 > 清理命令请在目标项目根目录执行；否则请显式设置 `HIVE_PROJECT_ROOT=/your/repo`。
 > `hive web` / `hive-config setup` 不带 `--port` 时会自动选一个可用的本地端口。
-> `~/.hive/config.json` is human-reviewed only. Hive Web / CLI do not auto-write it.
+> `hive-config setup` 会直接写入 `~/.hive/config.json` 和 `~/.hive/discuss.json`，并自动刷新对应的 `.bak` 备份。
 
 After install, configure and verify once:
 
@@ -64,7 +64,7 @@ hive-config setup
 hive-config test
 ```
 
-`hive-config setup` exports a reviewed JSON template for `~/.hive/config.json`; apply it manually after review. `hive-config test` prints `tier -> model -> channel -> route` and runs a minimal runtime smoke check for the active config. OpenAI-compatible MMS routes keep their exported provider identity; Hive now adapts transport through the model proxy instead of silently rewriting them onto a different fallback channel.
+`hive-config setup` writes `~/.hive/config.json` and `~/.hive/discuss.json` directly and refreshes their `.bak` files before each save. `hive-config test` prints `tier -> model -> channel -> route` and runs a minimal runtime smoke check for the active config. OpenAI-compatible MMS routes keep their exported provider identity; Hive now adapts transport through the model proxy instead of silently rewriting them onto a different fallback channel.
 
 ## For AI Agents
 
@@ -118,10 +118,10 @@ CONFIG LAYERS:
 - run-scoped overrides: .ai/runs/<run-id>/model-overrides.json
 
 GLOBAL CONFIG RULE:
-- ~/.hive/config.json is human-reviewed only
-- do not auto-modify it from agents/tools
-- use project config for automated edits
-- use hive-config setup to export JSON, then review and apply manually
+- hive-config setup writes ~/.hive/config.json and ~/.hive/discuss.json directly
+- every write refreshes the matching .bak files
+- project config remains <repo>/.hive/config.json
+- run-scoped overrides remain .ai/runs/<run-id>/model-overrides.json
 
 CLI QUICK CHECK:
 - hive-config setup
@@ -420,7 +420,7 @@ hive-config setup
 hive-config test
 ```
 
-`hive-config setup` 会导出一份待审 JSON；人工确认后再手动更新 `~/.hive/config.json`。`hive-config test` 会显示当前 effective 配置对应的 `tier -> model -> channel -> route`，并补一轮最小 smoke check，避免先真实跑 Hive 才发现路由问题。对于 OpenAI-compatible 的 MMS route，Hive 现在会保留 MMS 导出的 provider identity，并通过 model proxy 做 transport adaptation，不再静默改写到别的 fallback channel。
+`hive-config setup` 会直接写入 `~/.hive/config.json` 与 `~/.hive/discuss.json`，并在每次保存前刷新同目录下对应的 `.bak` 备份。`hive-config test` 会显示当前 effective 配置对应的 `tier -> model -> channel -> route`，并补一轮最小 smoke check，避免先真实跑 Hive 才发现路由问题。对于 OpenAI-compatible 的 MMS route，Hive 现在会保留 MMS 导出的 provider identity，并通过 model proxy 做 transport adaptation，不再静默改写到别的 fallback channel。
 
 **启动 MCP server**
 

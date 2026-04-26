@@ -74,6 +74,47 @@ describe('planner', () => {
     expect(plan.execution_order).toEqual([['task-b']]);
   });
 
+  it('preserves observe_only read-only tasks', () => {
+    const plan = buildPlanFromClaudeOutput({
+      goal: 'verify without edits',
+      tasks: [
+        {
+          id: 'task-observe',
+          description: 'Verify current artifacts without changing any files.',
+          complexity: 'low',
+          category: 'tests',
+          estimated_files: [],
+          acceptance_criteria: ['No files are modified.'],
+          execution_contract: 'observe_only',
+          depends_on: [],
+        },
+      ],
+    });
+
+    expect(plan.tasks.map((task) => task.id)).toEqual(['task-observe']);
+    expect(plan.tasks[0].execution_contract).toBe('observe_only');
+    expect(plan.tasks[0].estimated_files).toEqual([]);
+  });
+
+  it('uses provided cwd for plan normalization', () => {
+    const plan = buildPlanFromClaudeOutput({
+      goal: 'cwd test',
+      tasks: [
+        {
+          id: 'task-a',
+          description: 'Create a docs file',
+          complexity: 'low',
+          category: 'docs',
+          estimated_files: ['docs/example.md'],
+          acceptance_criteria: ['file exists'],
+          depends_on: [],
+        },
+      ],
+    }, '/tmp/hive-target');
+
+    expect(plan.cwd).toBe('/tmp/hive-target');
+  });
+
   it('throws a descriptive error when planner json omits tasks array', () => {
     expect(() => buildPlanFromClaudeOutput({
       goal: 'broken planner output',

@@ -14,9 +14,19 @@ import { getAvailableModels, pullModels } from '../orchestrator/model-sync.js';
 
 type JsonRecord = Record<string, unknown>;
 
-function assertGlobalConfigIsManualOnly(useLocal: boolean): void {
-  if (useLocal) return;
-  throw new Error('Refusing to auto-modify ~/.hive/config.json. Global config is human-reviewed only; edit the file manually after review, or use --local.');
+function backupFileIfExists(filePath: string): string | null {
+  if (!fs.existsSync(filePath)) {
+    return null;
+  }
+  const backupPath = `${filePath}.bak`;
+  fs.copyFileSync(filePath, backupPath);
+  return backupPath;
+}
+
+function writeConfigWithBackup(filePath: string, value: unknown): string | null {
+  const backupPath = backupFileIfExists(filePath);
+  writeJsonSafe(filePath, value);
+  return backupPath;
 }
 
 function parseValue(raw: string): unknown {
@@ -80,19 +90,17 @@ function showConfig(cwd: string): void {
 }
 
 function setConfig(cwd: string, keyPath: string, rawValue: string, useLocal: boolean): void {
-  assertGlobalConfigIsManualOnly(useLocal);
   const { global: globalPath, local: localPath } = getConfigSource(cwd);
   const targetPath = useLocal
     ? (localPath || path.join(cwd, '.hive', 'config.json'))
     : globalPath;
   const current = readJsonSafe<JsonRecord>(targetPath);
   setByPath(current, keyPath, parseValue(rawValue));
-  writeJsonSafe(targetPath, current);
-  console.log(`Updated ${keyPath} in ${targetPath}`);
+  const backupPath = writeConfigWithBackup(targetPath, current);
+  console.log(`Updated ${keyPath} in ${targetPath}${backupPath ? ` (backup: ${backupPath})` : ''}`);
 }
 
 function setOverride(cwd: string, taskId: string, model: string, useLocal: boolean): void {
-  assertGlobalConfigIsManualOnly(useLocal);
   const { global: globalPath, local: localPath } = getConfigSource(cwd);
   const targetPath = useLocal
     ? (localPath || path.join(cwd, '.hive', 'config.json'))
@@ -101,12 +109,11 @@ function setOverride(cwd: string, taskId: string, model: string, useLocal: boole
   const overrides = ((current.overrides as JsonRecord | undefined) || {}) as JsonRecord;
   overrides[taskId] = model;
   current.overrides = overrides;
-  writeJsonSafe(targetPath, current);
-  console.log(`Override set: ${taskId} -> ${model} (${useLocal ? 'local' : 'global'})`);
+  const backupPath = writeConfigWithBackup(targetPath, current);
+  console.log(`Override set: ${taskId} -> ${model} (${useLocal ? 'local' : 'global'})${backupPath ? ` | backup: ${backupPath}` : ''}`);
 }
 
 function resetConfig(cwd: string, useLocal: boolean, confirmed: boolean): void {
-  assertGlobalConfigIsManualOnly(useLocal);
   const { global: globalPath, local: localPath } = getConfigSource(cwd);
   const targetPath = useLocal ? localPath : globalPath;
   if (!targetPath || !fs.existsSync(targetPath)) {
@@ -117,8 +124,9 @@ function resetConfig(cwd: string, useLocal: boolean, confirmed: boolean): void {
     console.error('Refusing to delete config without --yes');
     process.exit(1);
   }
+  const backupPath = backupFileIfExists(targetPath);
   fs.unlinkSync(targetPath);
-  console.log(`Deleted ${targetPath}`);
+  console.log(`Deleted ${targetPath}${backupPath ? ` (backup: ${backupPath})` : ''}`);
 }
 
 async function main(): Promise<void> {
