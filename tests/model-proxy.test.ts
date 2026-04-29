@@ -332,6 +332,69 @@ describe('model-proxy target URL normalization', () => {
     expect(payload).not.toContain('"signature":"sig-1"');
   });
 
+  it('applies provider profile body patches and auth headers before direct forwarding', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-model-proxy-'));
+    const routesPath = path.join(tempRoot, 'model-routes.json');
+    let upstreamBody = '';
+    let upstreamApiKey = '';
+    const upstream = http.createServer((req, res) => {
+      upstreamApiKey = String(req.headers['api-key'] || '');
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => { upstreamBody += chunk; });
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          content: [{ type: 'text', text: 'OK' }],
+          model: 'mimo-v2.5-pro',
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }));
+      });
+    });
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamPort = (upstream.address() as any).port;
+    const upstreamBaseUrl = `http://127.0.0.1:${upstreamPort}/anthropic`;
+    fs.writeFileSync(routesPath, JSON.stringify({
+      version: 1,
+      generated_at: new Date().toISOString(),
+      routes: {
+        'mimo-v2.5-pro': {
+          primary: {
+            provider_id: 'mimo-direct',
+            anthropic_base_url: upstreamBaseUrl,
+            api_key: 'mimo-key',
+          },
+        },
+      },
+    }));
+    process.env.MMS_ROUTES_PATH = routesPath;
+
+    await ensureModelProxy();
+    registerModelProxyRoute('mimo-v2.5-pro', upstreamBaseUrl, 'mimo-key', 'direct', 'mimo-direct');
+
+    const resp = await fetch(`http://127.0.0.1:${getModelProxyPort()}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'mimo-v2.5-pro',
+        max_tokens: 16,
+        stream: false,
+        messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
+      }),
+    });
+
+    await resp.json();
+    await new Promise<void>((resolve, reject) => upstream.close((err) => err ? reject(err) : resolve()));
+
+    expect(resp.status).toBe(200);
+    expect(upstreamApiKey).toBe('mimo-key');
+    expect(JSON.parse(upstreamBody).thinking).toEqual({ type: 'enabled' });
+  });
+
   it('keeps MiniMax direct routes on compatibility shim', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-model-proxy-'));
     const routesPath = path.join(tempRoot, 'model-routes.json');

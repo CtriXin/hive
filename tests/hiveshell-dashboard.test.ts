@@ -14,6 +14,9 @@ function resetDir(): void {
     fs.rmSync(TMP_DIR, { recursive: true });
   }
   fs.mkdirSync(path.join(TMP_DIR, '.ai', 'runs', RUN_ID), { recursive: true });
+  fs.mkdirSync(path.join(TMP_DIR, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(TMP_DIR, '.hive'), { recursive: true });
+  fs.writeFileSync(path.join(TMP_DIR, '.hive', 'config.json'), JSON.stringify({ model_blacklist: [] }, null, 2), 'utf-8');
 }
 
 function writeJson(filePath: string, value: unknown): void {

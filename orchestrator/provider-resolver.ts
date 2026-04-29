@@ -13,6 +13,8 @@ import { resolveConfiguredChannelProvider } from './model-channel-policy.js';
 import { normalizeModelId } from './model-defaults.js';
 import { resolveOpenAIChatTargetUrl } from './openai-bridge.js';
 import { resolveProjectPath } from './project-paths.js';
+import { shouldUseOpenAiChatBridge } from './transport-routing.js';
+import { matchProfile, type ProviderProfileProtocol } from '../src/provider-profiles.js';
 import {
   isClaudeCodeDirectRoute,
   resolveModelRouteFullWithBlacklist,
@@ -60,7 +62,9 @@ function loadProviders(): ProvidersConfig {
 export interface ResolvedProvider {
   baseUrl: string;
   apiKey: string;
-  routeMode?: 'direct' | 'bridge';
+  routeMode?: 'direct' | 'bridge' | 'openai-chat';
+  transportProtocol?: ProviderProfileProtocol;
+  profileId?: string;
   source?: 'mms' | 'providers';
   providerId?: string;
 }
@@ -99,6 +103,28 @@ function assertDirectClaudeRoute(
   const cliMode = route.cli_modes?.claude?.trim()?.toLowerCase()
     || (Array.isArray(route.capabilities) && route.capabilities.includes('bridge_required') ? 'bridge' : 'unsupported');
   throw new UnsupportedMmsTransportError(modelId, cliMode);
+}
+
+type ProviderRouteLike = {
+  anthropic_base_url: string;
+  api_key: string;
+  provider_id: string;
+  openai_base_url?: string;
+  cli_modes?: Record<string, string>;
+  capabilities?: string[];
+  bridge_clis?: string[];
+};
+
+const profileFallbackWarnings = new Set<string>();
+
+function warnProfileFallback(modelId: string, providerId: string, baseUrl: string, reason: string): void {
+  if (process.env.NODE_ENV === 'test') return;
+  const key = `${modelId}|${providerId}|${baseUrl}|${reason}`;
+  if (profileFallbackWarnings.has(key)) return;
+  profileFallbackWarnings.add(key);
+  console.warn(
+    `[hive] provider profile ${reason} for model "${modelId}" provider "${providerId || '(unknown)'}"; falling back to legacy routing.`,
+  );
 }
 
 function isGatewayFamilyModel(modelId: string): boolean {
@@ -196,15 +222,48 @@ function assertResolvedRouteUrl(modelId: string, routeBaseUrl: string): void {
 
 function buildResolvedProviderFromMms(
   modelId: string,
-  route: {
-    anthropic_base_url: string;
-    api_key: string;
-    provider_id: string;
-    cli_modes?: Record<string, string>;
-    capabilities?: string[];
-    bridge_clis?: string[];
-  },
+  route: ProviderRouteLike,
 ): ResolvedProvider {
+  const profileProbeUrl = route.anthropic_base_url || route.openai_base_url || '';
+  const profile = matchProfile(modelId, profileProbeUrl, route.provider_id);
+  if (profile?.protocol_preference === 'openai_chat') {
+    const baseUrl = route.openai_base_url || route.anthropic_base_url;
+    if (baseUrl) {
+      assertResolvedRouteUrl(modelId, baseUrl);
+      return {
+        baseUrl,
+        apiKey: route.api_key,
+        routeMode: 'openai-chat',
+        transportProtocol: 'openai_chat',
+        profileId: profile.profileId,
+        source: 'mms',
+        providerId: route.provider_id,
+      };
+    }
+  }
+  if (profile?.protocol_preference === 'anthropic_messages') {
+    const baseUrl = route.anthropic_base_url || route.openai_base_url || '';
+    if (baseUrl) {
+      assertDirectClaudeRoute(modelId, route);
+      assertResolvedRouteUrl(modelId, baseUrl);
+      return {
+        baseUrl,
+        apiKey: route.api_key,
+        routeMode: 'direct',
+        transportProtocol: 'anthropic_messages',
+        profileId: profile.profileId,
+        source: 'mms',
+        providerId: route.provider_id,
+      };
+    }
+  }
+
+  warnProfileFallback(
+    modelId,
+    route.provider_id,
+    profileProbeUrl,
+    profile ? 'has no transport preference' : 'miss',
+  );
   assertDirectClaudeRoute(modelId, route);
   assertResolvedRouteUrl(modelId, route.anthropic_base_url);
   return {
@@ -219,14 +278,7 @@ function buildResolvedProviderFromMms(
 function selectPinnedMmsRoute(
   resolved: NonNullable<ReturnType<typeof resolveModelRouteFullWithBlacklist>>,
   providerId: string,
-): {
-  anthropic_base_url: string;
-  api_key: string;
-  provider_id: string;
-  cli_modes?: Record<string, string>;
-  capabilities?: string[];
-  bridge_clis?: string[];
-} | null {
+): ProviderRouteLike | null {
   const normalizedProviderId = normalizeProviderId(providerId);
   if (!normalizedProviderId) {
     return resolved.route;
@@ -356,6 +408,41 @@ export function resolveProvider(
 
   // 判断协议类型
   const protocol = provider.protocol || 'anthropic_native';
+  const profileProbeUrl = provider.anthropic_base_url || provider.openai_base_url || '';
+  const profile = modelId ? matchProfile(modelId, profileProbeUrl, provider.id || providerId) : null;
+
+  if (profile?.protocol_preference === 'openai_chat' && provider.openai_base_url) {
+    return {
+      baseUrl: provider.openai_base_url,
+      apiKey,
+      routeMode: 'openai-chat',
+      transportProtocol: 'openai_chat',
+      profileId: profile.profileId,
+      source: 'providers',
+      providerId: provider.id,
+    };
+  }
+
+  if (profile?.protocol_preference === 'anthropic_messages' && provider.anthropic_base_url) {
+    return {
+      baseUrl: provider.anthropic_base_url,
+      apiKey,
+      routeMode: 'direct',
+      transportProtocol: 'anthropic_messages',
+      profileId: profile.profileId,
+      source: 'providers',
+      providerId: provider.id,
+    };
+  }
+
+  if (modelId) {
+    warnProfileFallback(
+      modelId,
+      provider.id || providerId,
+      profileProbeUrl,
+      profile ? 'has no transport preference' : 'miss',
+    );
+  }
 
   // Anthropic 原生协议（或同时支持）
   if (protocol === 'anthropic_native' || protocol === 'both') {
@@ -497,8 +584,7 @@ export async function quickPing(
     try {
       const resolved = resolveProvider(providerId || '', canonicalModelId);
       const normalizedBaseUrl = resolved.baseUrl.replace(/\/+$/, '');
-      if (!routeLooksDirectAnthropic(normalizedBaseUrl)
-        || (isGatewayFamilyModel(canonicalModelId) && !routeExplicitlyAnthropic(normalizedBaseUrl))) {
+      if (shouldUseOpenAiChatBridge(canonicalModelId, normalizedBaseUrl)) {
         url = resolveOpenAIChatTargetUrl(normalizedBaseUrl);
       } else {
         url = normalizedBaseUrl.replace(/\/v1\/?$/, '') + '/v1/messages';

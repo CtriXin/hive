@@ -1,7 +1,7 @@
 // orchestrator/model-proxy.ts — Model name case-restoration + thinking adaptation proxy
 // 1. Claude Code CLI lowercases model names → proxy restores correct casing
 // 2. Some models (MiniMax-M2.7) return "thinking" content blocks → proxy converts to "text"
-// 3. GPT/Gemini/O-series/DeepSeek OpenAI-style routes can bridge to chat/completions locally
+// 3. GPT/Gemini/O-series and direct DeepSeek routes can bridge to chat/completions locally
 
 import http from 'http';
 import https from 'https';
@@ -13,6 +13,12 @@ import {
   adaptAnthropicToOpenAI,
   convertResponseToAnthropic,
 } from './openai-bridge.js';
+import { shouldUseOpenAiChatBridge } from './transport-routing.js';
+import {
+  applyProfileAuthHeaders,
+  applyProfileBodyPatches,
+  type ProviderProfileProtocol,
+} from '../src/provider-profiles.js';
 
 type BridgeMode = 'direct' | 'openai-chat';
 
@@ -21,6 +27,8 @@ interface ModelMapping {
   baseUrl: string;
   apiKey: string;
   bridgeMode: BridgeMode;
+  providerId?: string;
+  profileId?: string;
 }
 
 let proxyServer: http.Server | null = null;
@@ -45,13 +53,7 @@ function isGatewayFamilyModel(modelId: string): boolean {
 
 export function inferProxyBridgeMode(modelId: string, baseUrl: string): BridgeMode {
   if (!isGatewayFamilyModel(modelId)) return 'direct';
-  try {
-    const pathname = new URL(baseUrl).pathname.replace(/\/+$/, '').toLowerCase();
-    if (pathname.endsWith('/anthropic')) return 'direct';
-    return 'openai-chat';
-  } catch {
-    return /\/anthropic\/?$/i.test(baseUrl) ? 'direct' : 'openai-chat';
-  }
+  return shouldUseOpenAiChatBridge(modelId, baseUrl) ? 'openai-chat' : 'direct';
 }
 
 export function resolveProxyTargetUrl(baseUrl: string, requestPath: string): string {
@@ -81,12 +83,16 @@ export function registerModelProxyRoute(
   baseUrl: string,
   apiKey: string,
   bridgeMode: BridgeMode = inferProxyBridgeMode(modelId, baseUrl),
+  providerId = '',
+  profileId = '',
 ): void {
   caseMap.set(modelId.toLowerCase(), {
     correctName: modelId,
     baseUrl,
     apiKey,
     bridgeMode,
+    providerId,
+    profileId,
   });
 }
 
@@ -97,7 +103,13 @@ function buildCaseMap(): void {
 
   for (const [modelId, route] of Object.entries(table.routes)) {
     if (modelId.startsWith('claude-')) continue;
-    registerModelProxyRoute(modelId, route.openai_base_url || route.anthropic_base_url, route.api_key);
+    registerModelProxyRoute(
+      modelId,
+      route.openai_base_url || route.anthropic_base_url,
+      route.api_key,
+      inferProxyBridgeMode(modelId, route.openai_base_url || route.anthropic_base_url),
+      route.provider_id,
+    );
   }
 }
 
@@ -170,6 +182,48 @@ function estimateAnthropicInputTokens(body: any): number {
     tools: body?.tools || [],
   });
   return Math.max(1, Math.ceil(raw.length / 4));
+}
+
+function extractThinkingEnabled(body: any): boolean | undefined {
+  const type = typeof body?.thinking?.type === 'string' ? body.thinking.type.toLowerCase() : '';
+  if (type === 'enabled') return true;
+  if (type === 'disabled') return false;
+  return undefined;
+}
+
+function extractReasoningEffort(body: any): string | undefined {
+  return typeof body?.reasoning_effort === 'string'
+    ? body.reasoning_effort
+    : typeof body?.output_config?.effort === 'string'
+      ? body.output_config.effort
+      : typeof body?.reasoning?.effort === 'string'
+        ? body.reasoning.effort
+        : undefined;
+}
+
+function applyProfileRequestCompat(
+  body: any,
+  headers: Record<string, string>,
+  mapping: ModelMapping,
+  protocol: ProviderProfileProtocol,
+): void {
+  applyProfileBodyPatches(body, {
+    protocol,
+    providerId: mapping.providerId,
+    profileId: mapping.profileId,
+    baseUrl: mapping.baseUrl,
+    modelName: mapping.correctName,
+    thinkingEnabled: extractThinkingEnabled(body),
+    reasoningEffort: extractReasoningEffort(body),
+  });
+  applyProfileAuthHeaders(headers, {
+    protocol,
+    apiKey: mapping.apiKey,
+    providerId: mapping.providerId,
+    profileId: mapping.profileId,
+    baseUrl: mapping.baseUrl,
+    modelName: mapping.correctName,
+  });
 }
 
 function writeAnthropicStream(res: http.ServerResponse, payload: any): void {
@@ -500,11 +554,13 @@ async function bridgeOpenAIRequest(
     mapping.baseUrl,
     mapping.apiKey,
   );
+  const adaptedBody = JSON.parse(adapted.body);
+  applyProfileRequestCompat(adaptedBody, adapted.headers, mapping, 'openai_chat');
 
   const response = await fetch(adapted.url, {
     method: 'POST',
     headers: adapted.headers,
-    body: adapted.body,
+    body: JSON.stringify(adaptedBody),
   });
 
   const rawText = !response.ok || !response.body || !(response.headers.get('content-type') || '').includes('text/event-stream')
@@ -631,10 +687,35 @@ function forwardRequest(
   isStreaming: boolean,
   adaptThinking: boolean,
   res: http.ServerResponse,
+  profileContext?: {
+    protocol: ProviderProfileProtocol;
+    providerId?: string;
+    profileId?: string;
+    baseUrl: string;
+    modelName: string;
+  },
 ): void {
   const url = new URL(targetUrl);
   const isHttps = url.protocol === 'https:';
   const mod = isHttps ? https : http;
+  const accept = Array.isArray(reqHeaders.accept) ? reqHeaders.accept.join(', ') : (reqHeaders.accept || '*/*');
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-api-key': apiKey,
+    'Authorization': `Bearer ${apiKey}`,
+    'anthropic-version': (reqHeaders['anthropic-version'] as string) || '2023-06-01',
+    'Accept': accept,
+  };
+  if (profileContext) {
+    applyProfileAuthHeaders(headers, {
+      protocol: profileContext.protocol,
+      apiKey,
+      providerId: profileContext.providerId,
+      profileId: profileContext.profileId,
+      baseUrl: profileContext.baseUrl,
+      modelName: profileContext.modelName,
+    });
+  }
 
   const fwdReq = mod.request(
     {
@@ -642,14 +723,7 @@ function forwardRequest(
       port: url.port || (isHttps ? 443 : 80),
       path: url.pathname + url.search,
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'Authorization': `Bearer ${apiKey}`,
-        'anthropic-version':
-          (reqHeaders['anthropic-version'] as string) || '2023-06-01',
-        'Accept': reqHeaders['accept'] || '*/*',
-      },
+      headers,
     },
     (fwdRes) => {
       const headers: Record<string, string> = {};
@@ -752,6 +826,15 @@ export async function ensureModelProxy(): Promise<number> {
 
         const targetUrl = resolveProxyTargetUrl(mapping.baseUrl, req.url || '/v1/messages');
         const adaptThinking = needsThinkingCompatibilityShim(mapping.correctName);
+        applyProfileBodyPatches(parsed, {
+          protocol: 'anthropic_messages',
+          providerId: mapping.providerId,
+          profileId: mapping.profileId,
+          baseUrl: mapping.baseUrl,
+          modelName: mapping.correctName,
+          thinkingEnabled: extractThinkingEnabled(parsed),
+          reasoningEffort: extractReasoningEffort(parsed),
+        });
         forwardRequest(
           targetUrl,
           mapping.apiKey,
@@ -760,6 +843,13 @@ export async function ensureModelProxy(): Promise<number> {
           !!parsed.stream,
           adaptThinking,
           res,
+          {
+            protocol: 'anthropic_messages',
+            providerId: mapping.providerId,
+            profileId: mapping.profileId,
+            baseUrl: mapping.baseUrl,
+            modelName: mapping.correctName,
+          },
         );
       });
     });

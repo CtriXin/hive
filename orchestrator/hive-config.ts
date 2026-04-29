@@ -362,6 +362,10 @@ export function resolveTierModel(
   role?: string,
   config: BlacklistConfig = DEFAULT_CONFIG,
 ): string {
+  if (!registry && arguments.length < 5) {
+    return tierModel === 'auto' ? autoFn() : tierModel;
+  }
+
   const finalizeModel = (candidate: string): string => {
     const blockedPattern = matchModelBlacklistPattern(config, candidate);
     if (!blockedPattern) return candidate;
