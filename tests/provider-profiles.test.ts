@@ -48,6 +48,64 @@ describe('provider profile loader', () => {
     });
   });
 
+  it('prefers anthropic_first for CN models on dual-URL gateway profiles', () => {
+    fs.writeFileSync(path.join(tempConfigDir, 'provider-profiles.json'), JSON.stringify({
+      profiles: {
+        'newapi-personal-tokyo': {
+          label: 'NewAPI Tokyo',
+          match: {
+            provider_id_contains: ['newapi-personal-tokyo'],
+            base_url_contains: ['tokyo.example.com'],
+          },
+          api_formats: {
+            openai_chat: {
+              base_url: 'https://tokyo.example.com/openapi/v1',
+              request_path: '/chat/completions',
+            },
+            anthropic_messages: {
+              base_url: 'https://tokyo.example.com/anthropic',
+              request_path: '/v1/messages',
+            },
+          },
+          auth_headers: {
+            anthropic_messages: ['x-api-key'],
+            openai_chat: ['authorization_bearer'],
+          },
+        },
+      },
+    }));
+    invalidateProviderProfilesCache();
+
+    const dualRoute = {
+      anthropic_base_url: 'https://tokyo.example.com/anthropic',
+      openai_base_url: 'https://tokyo.example.com/openapi/v1',
+    };
+
+    for (const modelId of ['kimi-k2.5', 'qwen3.6-plus', 'glm-5', 'deepseek-v4', 'mimo-v2.5-pro', 'minimax-m2.7']) {
+      expect(matchProfile(
+        modelId,
+        dualRoute.openai_base_url,
+        'newapi-personal-tokyo',
+        '',
+        dualRoute,
+      )).toMatchObject({
+        profileId: 'newapi-personal-tokyo',
+        protocol_preference: 'anthropic_first',
+      });
+    }
+
+    expect(matchProfile(
+      'gpt-5.4',
+      dualRoute.openai_base_url,
+      'newapi-personal-tokyo',
+      '',
+      dualRoute,
+    )).toMatchObject({
+      profileId: 'newapi-personal-tokyo',
+      protocol_preference: 'openai_chat',
+    });
+  });
+
   it('applies profile body patches and auth headers', () => {
     const payload = {
       model: 'deepseek-v4-pro',

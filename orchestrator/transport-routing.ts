@@ -1,5 +1,5 @@
 import { normalizeModelId } from './model-defaults.js';
-import { matchProfile } from '../src/provider-profiles.js';
+import { matchProfile, type JsonMap } from '../src/provider-profiles.js';
 
 export function isAlwaysOpenAiBridgeModel(modelId: string): boolean {
   return /^(gpt-|gemini-|o[134]-)/i.test(normalizeModelId(modelId));
@@ -40,13 +40,14 @@ function routeIsLoopback(baseUrl: string): boolean {
   }
 }
 
-export function shouldUseOpenAiChatBridge(modelId: string, baseUrl?: string): boolean {
+export function shouldUseOpenAiChatBridge(modelId: string, baseUrl?: string, route?: JsonMap): boolean {
   const normalizedModel = normalizeModelId(modelId);
   if (normalizedModel.startsWith('claude-')) return false;
 
-  const profile = matchProfile(modelId, baseUrl || '');
+  const profile = matchProfile(modelId, baseUrl || '', '', '', route);
   if (profile?.protocol_preference === 'openai_chat') return true;
-  if (profile?.protocol_preference === 'anthropic_messages') return false;
+  if (profile?.protocol_preference === 'anthropic_messages'
+    || profile?.protocol_preference === 'anthropic_first') return false;
 
   if (isAlwaysOpenAiBridgeModel(modelId)) return true;
   if (baseUrl && !routeLooksAnthropic(baseUrl) && routeLooksOpenAiChat(baseUrl)) return true;

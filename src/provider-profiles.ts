@@ -3,12 +3,13 @@ import os from 'os';
 import path from 'path';
 
 export type ProviderProfileProtocol = 'anthropic_messages' | 'openai_chat' | 'responses';
+export type ProviderProfileTransportPreference = ProviderProfileProtocol | 'anthropic_first';
 export type JsonMap = Record<string, any>;
 
 export interface ProviderProfileMatch {
   profileId: string;
   profile: JsonMap;
-  protocol_preference?: ProviderProfileProtocol;
+  protocol_preference?: ProviderProfileTransportPreference;
   score: number;
 }
 
@@ -185,7 +186,56 @@ function urlMatches(baseUrl: string, candidate: unknown): boolean {
   return !!base && !!target && (base === target || base.startsWith(`${target}/`));
 }
 
-export function inferProtocolPreference(profile: JsonMap, baseUrl = ''): ProviderProfileProtocol | undefined {
+function modelMatchesCNFamily(modelName: unknown): boolean {
+  const model = normalizeModel(modelName);
+  return model.startsWith('kimi-')
+    || model.startsWith('qwen')
+    || model.startsWith('glm-')
+    || model.startsWith('deepseek-')
+    || model.startsWith('mimo-')
+    || model.startsWith('minimax-');
+}
+
+function looksOpenAiChatUrl(value: unknown): boolean {
+  const base = lower(value);
+  return /(\/v1\/?$|\/openai(?:\/|$)|\/openapi\/v1\/?$|\/compatible-mode\/v1\/?$|\/paas\/v4\/?$)/i.test(base);
+}
+
+function looksAnthropicUrl(value: unknown): boolean {
+  return /\/(?:apps\/)?anthropic(?:\/|$)/i.test(lower(value));
+}
+
+function hasAnthropicUrl(route?: JsonMap): boolean {
+  if (!route || typeof route !== 'object' || Array.isArray(route)) return false;
+  const anthropicBaseUrl = clean(route.anthropic_base_url);
+  const openaiBaseUrl = clean(route.openai_base_url);
+  if (anthropicBaseUrl && (openaiBaseUrl || looksAnthropicUrl(anthropicBaseUrl))) {
+    return true;
+  }
+
+  const endpoints = route.endpoints && typeof route.endpoints === 'object' ? route.endpoints : {};
+  for (const [key, value] of Object.entries(endpoints)) {
+    if (key.toLowerCase().includes('anthropic') && clean(value)) return true;
+  }
+
+  const apiFormats = route.api_formats && typeof route.api_formats === 'object' ? route.api_formats : {};
+  for (const [key, spec] of Object.entries(apiFormats)) {
+    if (!key.toLowerCase().includes('anthropic') || !spec || typeof spec !== 'object') continue;
+    if (clean((spec as JsonMap).base_url)) return true;
+  }
+  return false;
+}
+
+export function inferProtocolPreference(
+  profile: JsonMap,
+  baseUrl = '',
+  modelId = '',
+  route?: JsonMap,
+): ProviderProfileTransportPreference | undefined {
+  if (modelMatchesCNFamily(modelId) && hasAnthropicUrl(route)) {
+    return 'anthropic_first';
+  }
+
   const apiFormats = profile.api_formats && typeof profile.api_formats === 'object' ? profile.api_formats : {};
   for (const [key, spec] of Object.entries(apiFormats)) {
     if (!spec || typeof spec !== 'object') continue;
@@ -200,8 +250,8 @@ export function inferProtocolPreference(profile: JsonMap, baseUrl = ''): Provide
   }
 
   const base = lower(baseUrl);
-  if (/\/anthropic(?:\/|$)/i.test(base)) return 'anthropic_messages';
-  if (/(\/v1\/?$|\/openai(?:\/|$)|\/openapi\/v1\/?$|\/compatible-mode\/v1\/?$|\/paas\/v4\/?$)/i.test(base)) return 'openai_chat';
+  if (looksAnthropicUrl(base)) return 'anthropic_messages';
+  if (looksOpenAiChatUrl(base)) return 'openai_chat';
 
   const protocols = new Set<string>([
     ...Object.keys(profile.body_patches || {}),
@@ -213,13 +263,19 @@ export function inferProtocolPreference(profile: JsonMap, baseUrl = ''): Provide
   return undefined;
 }
 
-export function matchProfile(modelId: string, baseUrl = '', providerId = '', profileId = ''): ProviderProfileMatch | null {
+export function matchProfile(
+  modelId: string,
+  baseUrl = '',
+  providerId = '',
+  profileId = '',
+  route?: JsonMap,
+): ProviderProfileMatch | null {
   const resolved = resolveProviderProfile({ modelName: modelId, baseUrl, providerId, profileId });
   if (!resolved.profileId) return null;
   return {
     profileId: resolved.profileId,
     profile: resolved.profile,
-    protocol_preference: inferProtocolPreference(resolved.profile, baseUrl),
+    protocol_preference: inferProtocolPreference(resolved.profile, baseUrl, modelId, route),
     score: resolved.score,
   };
 }

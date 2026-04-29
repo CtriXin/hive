@@ -17,6 +17,7 @@ import { shouldUseOpenAiChatBridge } from './transport-routing.js';
 import {
   applyProfileAuthHeaders,
   applyProfileBodyPatches,
+  matchProfile,
   type ProviderProfileProtocol,
 } from '../src/provider-profiles.js';
 
@@ -51,9 +52,9 @@ function isGatewayFamilyModel(modelId: string): boolean {
   return /^(gpt-|gemini-|o[134]-|deepseek)/i.test(modelId);
 }
 
-export function inferProxyBridgeMode(modelId: string, baseUrl: string): BridgeMode {
+export function inferProxyBridgeMode(modelId: string, baseUrl: string, route?: Record<string, any>): BridgeMode {
   if (!isGatewayFamilyModel(modelId)) return 'direct';
-  return shouldUseOpenAiChatBridge(modelId, baseUrl) ? 'openai-chat' : 'direct';
+  return shouldUseOpenAiChatBridge(modelId, baseUrl, route) ? 'openai-chat' : 'direct';
 }
 
 export function resolveProxyTargetUrl(baseUrl: string, requestPath: string): string {
@@ -103,12 +104,28 @@ function buildCaseMap(): void {
 
   for (const [modelId, route] of Object.entries(table.routes)) {
     if (modelId.startsWith('claude-')) continue;
+    const profile = matchProfile(
+      modelId,
+      route.anthropic_base_url || route.openai_base_url,
+      route.provider_id,
+      '',
+      route,
+    );
+    const prefersAnthropic = profile?.protocol_preference === 'anthropic_first'
+      || profile?.protocol_preference === 'anthropic_messages';
+    const baseUrl = (prefersAnthropic
+      ? (route.anthropic_base_url || route.openai_base_url)
+      : (route.openai_base_url || route.anthropic_base_url)) || '';
+    if (!baseUrl) continue;
     registerModelProxyRoute(
       modelId,
-      route.openai_base_url || route.anthropic_base_url,
+      baseUrl,
       route.api_key,
-      inferProxyBridgeMode(modelId, route.openai_base_url || route.anthropic_base_url),
+      prefersAnthropic && route.anthropic_base_url
+        ? 'direct'
+        : inferProxyBridgeMode(modelId, baseUrl, route),
       route.provider_id,
+      profile?.profileId || '',
     );
   }
 }
@@ -129,7 +146,31 @@ function adaptThinkingLine(line: string): string {
     .replace(/"signature"\s*:\s*"[^"]*"\s*,?\s*/g, '');
 }
 
-function createThinkingTransform(): Transform {
+function logAnthropicCacheUsage(modelId: string, payload: any): void {
+  const usage = payload?.usage;
+  if (!usage || typeof usage !== 'object') return;
+  if (!('cache_read_input_tokens' in usage) && !('cache_creation_input_tokens' in usage)) return;
+  const cacheRead = Number(usage.cache_read_input_tokens || 0);
+  const cacheCreated = Number(usage.cache_creation_input_tokens || 0);
+  console.error(
+    `[hive] anthropic cache model=${modelId || '(unknown)'}`
+    + ` cache_read_input_tokens=${cacheRead}`
+    + ` cache_creation_input_tokens=${cacheCreated}`,
+  );
+}
+
+function logAnthropicCacheUsageFromLine(modelId: string, line: string): void {
+  if (!line.startsWith('data:')) return;
+  const data = line.slice(5).trim();
+  if (!data || data === '[DONE]') return;
+  try {
+    logAnthropicCacheUsage(modelId, JSON.parse(data));
+  } catch {
+    // Ignore partial/vendor-specific SSE payloads.
+  }
+}
+
+function createAnthropicResponseTransform(modelId: string, adaptThinking: boolean): Transform {
   let buffer = '';
   return new Transform({
     transform(chunk, _encoding, callback) {
@@ -139,13 +180,15 @@ function createThinkingTransform(): Transform {
       buffer = lines.pop() || '';
 
       for (const line of lines) {
-        this.push(adaptThinkingLine(line) + '\n');
+        logAnthropicCacheUsageFromLine(modelId, line);
+        this.push((adaptThinking ? adaptThinkingLine(line) : line) + '\n');
       }
       callback();
     },
     flush(callback) {
       if (buffer) {
-        this.push(adaptThinkingLine(buffer));
+        logAnthropicCacheUsageFromLine(modelId, buffer);
+        this.push(adaptThinking ? adaptThinkingLine(buffer) : buffer);
       }
       callback();
     },
@@ -224,6 +267,32 @@ function applyProfileRequestCompat(
     baseUrl: mapping.baseUrl,
     modelName: mapping.correctName,
   });
+}
+
+function normalizeSystemBlock(block: unknown): any {
+  return typeof block === 'string' ? { type: 'text', text: block } : block;
+}
+
+function ensureAnthropicSystemCacheControl(body: any): void {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return;
+  if (typeof body.system === 'string') {
+    if (!body.system) return;
+    body.system = [{
+      type: 'text',
+      text: body.system,
+      cache_control: { type: 'ephemeral' },
+    }];
+    return;
+  }
+  if (!Array.isArray(body.system) || body.system.length === 0) return;
+
+  body.system = body.system.map(normalizeSystemBlock);
+  const target = [...body.system]
+    .reverse()
+    .find((block: any) => block && typeof block === 'object' && !Array.isArray(block) && (!block.type || block.type === 'text'));
+  if (target && !target.cache_control) {
+    target.cache_control = { type: 'ephemeral' };
+  }
 }
 
 function writeAnthropicStream(res: http.ServerResponse, payload: any): void {
@@ -733,11 +802,7 @@ function forwardRequest(
 
       if (isStreaming) {
         res.writeHead(fwdRes.statusCode || 502, headers);
-        if (adaptThinking) {
-          fwdRes.pipe(createThinkingTransform()).pipe(res);
-        } else {
-          fwdRes.pipe(res);
-        }
+        fwdRes.pipe(createAnthropicResponseTransform(profileContext?.modelName || '', adaptThinking)).pipe(res);
       } else {
         let responseBody = '';
         fwdRes.on('data', (chunk) => { responseBody += chunk; });
@@ -745,6 +810,11 @@ function forwardRequest(
           const adapted = adaptThinking
             ? adaptNonStreamingResponse(responseBody)
             : responseBody;
+          try {
+            logAnthropicCacheUsage(profileContext?.modelName || '', JSON.parse(adapted));
+          } catch {
+            // Ignore non-JSON upstream responses.
+          }
           if (adapted !== responseBody) {
             delete headers['content-length'];
           }
@@ -835,6 +905,7 @@ export async function ensureModelProxy(): Promise<number> {
           thinkingEnabled: extractThinkingEnabled(parsed),
           reasoningEffort: extractReasoningEffort(parsed),
         });
+        ensureAnthropicSystemCacheControl(parsed);
         forwardRequest(
           targetUrl,
           mapping.apiKey,

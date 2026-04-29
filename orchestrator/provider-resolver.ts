@@ -225,8 +225,25 @@ function buildResolvedProviderFromMms(
   route: ProviderRouteLike,
 ): ResolvedProvider {
   const profileProbeUrl = route.anthropic_base_url || route.openai_base_url || '';
-  const profile = matchProfile(modelId, profileProbeUrl, route.provider_id);
-  if (profile?.protocol_preference === 'openai_chat') {
+  const profile = matchProfile(modelId, profileProbeUrl, route.provider_id, '', route);
+  const prefersAnthropic = profile?.protocol_preference === 'anthropic_first'
+    || profile?.protocol_preference === 'anthropic_messages';
+  if (prefersAnthropic && route.anthropic_base_url) {
+    const baseUrl = route.anthropic_base_url;
+    assertDirectClaudeRoute(modelId, route);
+    assertResolvedRouteUrl(modelId, baseUrl);
+    return {
+      baseUrl,
+      apiKey: route.api_key,
+      routeMode: 'direct',
+      transportProtocol: 'anthropic_messages',
+      profileId: profile.profileId,
+      source: 'mms',
+      providerId: route.provider_id,
+    };
+  }
+  if (profile?.protocol_preference === 'openai_chat'
+    || (profile?.protocol_preference === 'anthropic_first' && !route.anthropic_base_url)) {
     const baseUrl = route.openai_base_url || route.anthropic_base_url;
     if (baseUrl) {
       assertResolvedRouteUrl(modelId, baseUrl);
@@ -241,23 +258,6 @@ function buildResolvedProviderFromMms(
       };
     }
   }
-  if (profile?.protocol_preference === 'anthropic_messages') {
-    const baseUrl = route.anthropic_base_url || route.openai_base_url || '';
-    if (baseUrl) {
-      assertDirectClaudeRoute(modelId, route);
-      assertResolvedRouteUrl(modelId, baseUrl);
-      return {
-        baseUrl,
-        apiKey: route.api_key,
-        routeMode: 'direct',
-        transportProtocol: 'anthropic_messages',
-        profileId: profile.profileId,
-        source: 'mms',
-        providerId: route.provider_id,
-      };
-    }
-  }
-
   warnProfileFallback(
     modelId,
     route.provider_id,
@@ -409,7 +409,24 @@ export function resolveProvider(
   // 判断协议类型
   const protocol = provider.protocol || 'anthropic_native';
   const profileProbeUrl = provider.anthropic_base_url || provider.openai_base_url || '';
-  const profile = modelId ? matchProfile(modelId, profileProbeUrl, provider.id || providerId) : null;
+  const providerRoute = {
+    anthropic_base_url: provider.anthropic_base_url,
+    openai_base_url: provider.openai_base_url,
+  };
+  const profile = modelId ? matchProfile(modelId, profileProbeUrl, provider.id || providerId, '', providerRoute) : null;
+
+  if ((profile?.protocol_preference === 'anthropic_first' || profile?.protocol_preference === 'anthropic_messages')
+    && provider.anthropic_base_url) {
+    return {
+      baseUrl: provider.anthropic_base_url,
+      apiKey,
+      routeMode: 'direct',
+      transportProtocol: 'anthropic_messages',
+      profileId: profile.profileId,
+      source: 'providers',
+      providerId: provider.id,
+    };
+  }
 
   if (profile?.protocol_preference === 'openai_chat' && provider.openai_base_url) {
     return {
@@ -417,18 +434,6 @@ export function resolveProvider(
       apiKey,
       routeMode: 'openai-chat',
       transportProtocol: 'openai_chat',
-      profileId: profile.profileId,
-      source: 'providers',
-      providerId: provider.id,
-    };
-  }
-
-  if (profile?.protocol_preference === 'anthropic_messages' && provider.anthropic_base_url) {
-    return {
-      baseUrl: provider.anthropic_base_url,
-      apiKey,
-      routeMode: 'direct',
-      transportProtocol: 'anthropic_messages',
       profileId: profile.profileId,
       source: 'providers',
       providerId: provider.id,

@@ -11,15 +11,29 @@ import {
   resolveProxyTargetUrl,
   stopModelProxy,
 } from '../orchestrator/model-proxy.js';
+import { invalidateProviderProfilesCache } from '../src/provider-profiles.js';
 
 const originalRoutesPath = process.env.MMS_ROUTES_PATH;
+const originalProfilesPath = process.env.MMS_PROVIDER_PROFILES_PATH;
+const originalConfigDir = process.env.MMS_CONFIG_DIR;
 
 afterEach(() => {
   stopModelProxy();
+  invalidateProviderProfilesCache();
   if (originalRoutesPath === undefined) {
     delete process.env.MMS_ROUTES_PATH;
   } else {
     process.env.MMS_ROUTES_PATH = originalRoutesPath;
+  }
+  if (originalProfilesPath === undefined) {
+    delete process.env.MMS_PROVIDER_PROFILES_PATH;
+  } else {
+    process.env.MMS_PROVIDER_PROFILES_PATH = originalProfilesPath;
+  }
+  if (originalConfigDir === undefined) {
+    delete process.env.MMS_CONFIG_DIR;
+  } else {
+    process.env.MMS_CONFIG_DIR = originalConfigDir;
   }
 });
 
@@ -393,6 +407,117 @@ describe('model-proxy target URL normalization', () => {
     expect(resp.status).toBe(200);
     expect(upstreamApiKey).toBe('mimo-key');
     expect(JSON.parse(upstreamBody).thinking).toEqual({ type: 'enabled' });
+  });
+
+  it('prefers anthropic for CN dual-URL gateways and adds system cache_control', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-model-proxy-'));
+    const routesPath = path.join(tempRoot, 'model-routes.json');
+    let upstreamPath = '';
+    let upstreamBody = '';
+    let openaiHit = false;
+    let upstreamStarted = false;
+    const logs: string[] = [];
+    const originalError = console.error;
+    const upstream = http.createServer((req, res) => {
+      if ((req.url || '').startsWith('/openapi')) openaiHit = true;
+      upstreamPath = req.url || '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => { upstreamBody += chunk; });
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          content: [{ type: 'text', text: 'OK' }],
+          model: 'qwen3.6-plus',
+          stop_reason: 'end_turn',
+          usage: {
+            input_tokens: 100,
+            cache_read_input_tokens: 42,
+            cache_creation_input_tokens: 0,
+            output_tokens: 1,
+          },
+        }));
+      });
+    });
+
+    console.error = (...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    };
+
+    try {
+      await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+      upstreamStarted = true;
+      const upstreamPort = (upstream.address() as any).port;
+      const anthropicBaseUrl = `http://127.0.0.1:${upstreamPort}/anthropic`;
+      const openaiBaseUrl = `http://127.0.0.1:${upstreamPort}/openapi/v1`;
+
+      fs.writeFileSync(path.join(tempRoot, 'provider-profiles.json'), JSON.stringify({
+        profiles: {
+          'newapi-personal-tokyo': {
+            label: 'NewAPI Tokyo',
+            match: { provider_id_contains: ['newapi-personal-tokyo'] },
+            api_formats: {
+              openai_chat: { base_url: openaiBaseUrl, request_path: '/chat/completions' },
+              anthropic_messages: { base_url: anthropicBaseUrl, request_path: '/v1/messages' },
+            },
+            auth_headers: {
+              anthropic_messages: ['x-api-key'],
+              openai_chat: ['authorization_bearer'],
+            },
+          },
+        },
+      }));
+      fs.writeFileSync(routesPath, JSON.stringify({
+        version: 1,
+        generated_at: new Date().toISOString(),
+        routes: {
+          'qwen3.6-plus': {
+            primary: {
+              provider_id: 'newapi-personal-tokyo',
+              anthropic_base_url: anthropicBaseUrl,
+              openai_base_url: openaiBaseUrl,
+              api_key: 'qwen-key',
+            },
+          },
+        },
+      }));
+      process.env.MMS_ROUTES_PATH = routesPath;
+      process.env.MMS_CONFIG_DIR = tempRoot;
+      invalidateProviderProfilesCache();
+
+      await ensureModelProxy();
+      const resp = await fetch(`http://127.0.0.1:${getModelProxyPort()}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: 'qwen3.6-plus',
+          system: 'stable multi-review pack',
+          max_tokens: 16,
+          stream: false,
+          messages: [{ role: 'user', content: 'Reply with exactly: OK' }],
+        }),
+      });
+
+      await resp.json();
+      expect(resp.status).toBe(200);
+      expect(openaiHit).toBe(false);
+      expect(upstreamPath).toBe('/anthropic/v1/messages');
+      const parsed = JSON.parse(upstreamBody);
+      expect(Array.isArray(parsed.system)).toBe(true);
+      expect(parsed.system.at(-1)).toMatchObject({
+        type: 'text',
+        text: 'stable multi-review pack',
+        cache_control: { type: 'ephemeral' },
+      });
+      expect(logs.some((line) => line.includes('cache_read_input_tokens=42'))).toBe(true);
+    } finally {
+      console.error = originalError;
+      if (upstreamStarted) {
+        await new Promise<void>((resolve, reject) => upstream.close((err) => err ? reject(err) : resolve()));
+      }
+    }
   });
 
   it('keeps MiniMax direct routes on compatibility shim', async () => {
