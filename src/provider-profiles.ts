@@ -271,7 +271,17 @@ export function matchProfile(
   route?: JsonMap,
 ): ProviderProfileMatch | null {
   const resolved = resolveProviderProfile({ modelName: modelId, baseUrl, providerId, profileId });
-  if (!resolved.profileId) return null;
+  if (!resolved.profileId) {
+    const routePreference = inferProtocolPreference({}, baseUrl, modelId, route);
+    return routePreference === 'anthropic_first'
+      ? {
+        profileId: '',
+        profile: {},
+        protocol_preference: routePreference,
+        score: 0,
+      }
+      : null;
+  }
   return {
     profileId: resolved.profileId,
     profile: resolved.profile,

@@ -49,6 +49,21 @@ describe('provider profile loader', () => {
   });
 
   it('prefers anthropic_first for CN models on dual-URL gateway profiles', () => {
+    expect(matchProfile(
+      'qwen3-max',
+      'https://unprofiled.example.com',
+      'newapi-personal-tokyo',
+      '',
+      {
+        anthropic_base_url: 'https://unprofiled.example.com',
+        openai_base_url: 'https://unprofiled.example.com',
+      },
+    )).toMatchObject({
+      profileId: '',
+      protocol_preference: 'anthropic_first',
+      score: 0,
+    });
+
     fs.writeFileSync(path.join(tempConfigDir, 'provider-profiles.json'), JSON.stringify({
       profiles: {
         'newapi-personal-tokyo': {
