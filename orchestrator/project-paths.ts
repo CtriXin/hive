@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { getModelProxyPort, isModelProxyRunning } from './model-proxy.js';
 import { normalizeModelId } from './model-defaults.js';
+import { shouldUseOpenAiChatBridge } from './transport-routing.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -108,27 +109,32 @@ export function buildSdkEnv(model: string, baseUrl?: string, apiKey?: string): R
   env.CLAUDE_CODE_SUBAGENT_MODEL = canonicalModel;
 
   // Non-Claude models need protocol adaptation.
-  // GPT/Gemini/O-series/DeepSeek routes should prefer the OpenAI chat bridge
-  // unless the provider exposes an explicit /anthropic endpoint.
+  // GPT/Gemini/O-series always prefer the OpenAI chat bridge.
+  // DeepSeek only needs the chat bridge when the explicit route points at
+  // the vendor's direct api.deepseek.com endpoint; NewAPI roots can stay on
+  // /v1/messages so cache-friendly Claude-compatible routing survives.
   // Domestic models (kimi/qwen/glm/minimax) prefer local model proxy,
   // but fall back to MMS gateway when proxy is not running.
   const isNonClaude = !canonicalModel.startsWith('claude-');
   const needsMmsGateway = /^(gpt-|gemini-|o[134]-|deepseek)/i.test(canonicalModel);
   const mmsBaseUrl = process.env.ANTHROPIC_BASE_URL;
   const mmsToken = process.env.ANTHROPIC_AUTH_TOKEN;
+  const explicitNeedsOpenAiChatBridge = hasExplicitRoute
+    && explicitNeedsProxy
+    && shouldUseOpenAiChatBridge(canonicalModel, normalizedExplicitBaseUrl);
 
   // Local model proxy handles case-restoration + protocol adaptation.
   const needsModelProxy = isNonClaude
     && !needsMmsGateway
     && isModelProxyRunning();
 
-  if (hasExplicitRoute && needsMmsGateway && explicitNeedsProxy) {
+  if (explicitNeedsOpenAiChatBridge) {
     env.HIVE_MODEL_PROXY_MODE = 'openai-chat';
     env.HIVE_MODEL_PROXY_BASE_URL = normalizedExplicitBaseUrl;
     if (explicitApiKey) {
       env.HIVE_MODEL_PROXY_API_KEY = explicitApiKey;
     }
-  } else if (hasExplicitRoute && isNonClaude && !needsMmsGateway && explicitNeedsProxy) {
+  } else if (hasExplicitRoute && isNonClaude && explicitNeedsProxy) {
     env.HIVE_MODEL_PROXY_MODE = 'direct';
     env.HIVE_MODEL_PROXY_BASE_URL = normalizedExplicitBaseUrl;
     if (explicitApiKey) {

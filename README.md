@@ -66,6 +66,13 @@ hive-config test
 
 `hive-config setup` writes `~/.hive/config.json` and `~/.hive/discuss.json` directly and refreshes their `.bak` files before each save. `hive-config test` prints `tier -> model -> channel -> route` and runs a minimal runtime smoke check for the active config. OpenAI-compatible MMS routes keep their exported provider identity; Hive now adapts transport through the model proxy instead of silently rewriting them onto a different fallback channel.
 
+Transport / cache note:
+
+- for dual-protocol routes, treat `Anthropic /v1/messages` and `OpenAI /v1/chat/completions` as distinct transports
+- preserve upstream `Anthropic-first` intent when available; do not assume both paths have equivalent cache behavior
+- if cache drops, verify the actual request path before blaming the model or sticky-session behavior
+- rulebook: `docs/HIVE_ANTHROPIC_FIRST_CACHE_GUARDRAIL_20260427.md`
+
 ## For AI Agents
 
 > Copy the prompt below into Claude Code, Cursor, or another coding agent if you want the agent to install and wire Hive for you.

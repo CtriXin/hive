@@ -9,6 +9,8 @@ Agents must not diagnose Hive GPT/channel availability by raw `curl` probes from
 
 For Hive route problems, distinguish config resolution, health ping, and real dispatch. They answer different questions.
 
+For dual-protocol routes, also distinguish `Anthropic /v1/messages` from `OpenAI /v1/chat/completions`. They are not interchangeable for cache behavior.
+
 ## Why This Exists
 
 A prior session misdiagnosed `crs-oracle-gpt` as unusable because it used raw HTTP probes against `127.0.0.1`.
@@ -93,6 +95,21 @@ Use Hive's own dispatch path:
 - Do not invent a CLI command if only the MCP tool exists in that environment.
 - `dispatch_single` preflight ping is advisory. A preflight warning means "probe inconclusive"; the real dispatch result is authoritative.
 
+## Protocol / Cache Interpretation
+
+For cache-sensitive incidents, ask one more question:
+
+```text
+Which protocol/path did the real request use?
+```
+
+Important interpretation rules:
+
+- `claude=true` or other semantic labels are not enough; verify actual request path when possible
+- if a route is `Anthropic-capable`, unexpected fallback to `chat/completions` is a routing/runtime regression
+- if the same model is healthy on `messages` but poor on `chat/completions`, the primary signal is `route/protocol`
+- if one model is poor on both paths while others are fine on `messages`, the remaining issue is likely `model-level`
+
 ## Required Agent Behavior
 
 When a user reports "GPT channel is unavailable" or "provider cannot be used":
@@ -103,7 +120,8 @@ When a user reports "GPT channel is unavailable" or "provider cannot be used":
 4. Map display names to provider ids, especially `crs-oracle-gpt` -> `uscrsopenai`.
 5. If static routing is correct, use a real Hive dispatch test in the available runtime.
 6. If only sandbox probes fail, say the probe is inconclusive, not that the channel is dead.
-7. Record the conclusion in handoff/progress docs if another Agent will continue.
+7. If cache is part of the report, state whether the failure follows the path or follows the model.
+8. Record the conclusion in handoff/progress docs if another Agent will continue.
 
 ## What Not To Do
 

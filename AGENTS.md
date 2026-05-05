@@ -46,6 +46,17 @@ When diagnosing Hive channel, provider, router, or GPT dispatch issues:
 - The Hive repo local `.hive/config.json` should normally stay `{}` so this repo does not override `/Users/xin/.hive/config.json` during self-tests.
 - Do not give the user long diagnostic command blocks. Run internal checks directly and report the result.
 
+## Protocol / Cache Rules
+
+For dual-protocol or cache-sensitive routes:
+
+- do not treat `Anthropic /v1/messages` and `OpenAI /v1/chat/completions` as interchangeable
+- if upstream routing intent is `Anthropic-capable`, preserve that intent through Hive dispatch instead of silently flattening it to `chat/completions`
+- low cache is not enough to prove sticky failure or provider failure; first verify the actual request path
+- when investigating cache regressions, separate `route/protocol` problems from `model-level` cache weakness
+
+Detailed policy: `docs/HIVE_ANTHROPIC_FIRST_CACHE_GUARDRAIL_20260427.md`.
+
 Detailed policy: `docs/HIVE_ROUTE_DIAGNOSTIC_POLICY_20260425.md`.
 
 ## Moebius
@@ -53,3 +64,5 @@ Detailed policy: `docs/HIVE_ROUTE_DIAGNOSTIC_POLICY_20260425.md`.
 For Moebius v2 work, the current packet is `.ai/plan/packet.json`, with task-specific detail in `.ai/plan/moebius-v2-packet.json`.
 
 The long-term product intent is `docs/MOEBIUS_LONG_TERM_VISION_20260425.md`.
+
+Unless the user changes or adds functionality, default top-level control stays with the Mobius/Moebius supervisor.
