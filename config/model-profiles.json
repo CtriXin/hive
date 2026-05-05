@@ -369,10 +369,10 @@
     "kimi-for-coding": {
       "scores": {
         "implementation": {
-          "value": 1,
-          "samples": 7,
-          "effective_samples": 8.2,
-          "last_updated": "2026-04-16T11:58:56.863Z"
+          "value": 0.8932779999999999,
+          "samples": 12,
+          "effective_samples": 13.700000000000001,
+          "last_updated": "2026-04-27T14:11:41.191Z"
         },
         "review": {
           "value": 0.5,
@@ -381,16 +381,16 @@
           "last_updated": null
         },
         "repair": {
-          "value": 1,
-          "samples": 2,
-          "effective_samples": 2.45,
-          "last_updated": "2026-04-14T16:25:09.101Z"
+          "value": 0.9913375,
+          "samples": 4,
+          "effective_samples": 4.5,
+          "last_updated": "2026-04-27T14:11:41.191Z"
         },
         "integration": {
-          "value": 1,
-          "samples": 3,
-          "effective_samples": 3.75,
-          "last_updated": "2026-04-14T16:25:09.101Z"
+          "value": 0.9913375,
+          "samples": 5,
+          "effective_samples": 5.800000000000001,
+          "last_updated": "2026-04-27T14:00:44.187Z"
         },
         "spec_adherence": {
           "value": 0.5,
@@ -405,10 +405,10 @@
           "last_updated": null
         },
         "turnaround_speed": {
-          "value": 1,
-          "samples": 2,
-          "effective_samples": 2.45,
-          "last_updated": "2026-04-14T16:25:09.101Z"
+          "value": 0.9950218750000001,
+          "samples": 4,
+          "effective_samples": 4.5,
+          "last_updated": "2026-04-27T14:11:41.191Z"
         }
       },
       "domain_tags": [],
@@ -466,9 +466,9 @@
       "scores": {
         "implementation": {
           "value": 1,
-          "samples": 266,
-          "effective_samples": 266.15,
-          "last_updated": "2026-04-26T03:16:14.003Z"
+          "samples": 301,
+          "effective_samples": 301.15,
+          "last_updated": "2026-05-05T11:41:06.074Z"
         },
         "review": {
           "value": 0.5,

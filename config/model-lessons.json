@@ -151,6 +151,19 @@
         "severity": "medium",
         "created_at": "2026-04-17T15:16:13.697Z"
       }
+    ],
+    "kimi-for-coding": [
+      {
+        "id": "les-1777298360213-6qrn",
+        "run_id": "plan-1777297500515",
+        "task_id": "task-4",
+        "category": "tests",
+        "failure_type": "partial_implementation",
+        "description": "visibilitychange doesn't guard against timer being paused. If tab hidden while paused, hiddenAt is NOT set (guarded by isRunning). But if timer later resumed and tab hidden again, lastTickAt is stale from before pause, causing pause duration to be double-subtracted from remainingMs.; visibilitychange doesn't guard against timer being paused. If tab hidden while paused, hiddenAt is NOT set (guarded by isRunning). But if timer later resumed and tab hidden again, lastTickAt is stale from before pause, causing pause duration to be double-subtracted from remainingMs.",
+        "rule": "Reduce task scope or increase complexity rating",
+        "severity": "medium",
+        "created_at": "2026-04-27T13:59:20.213Z"
+      }
     ]
   },
   "rules": {
@@ -170,6 +183,7 @@
       "Worker may write tool call JSON instead of content: When dispatching benchmark tasks, EXPLICITLY instruct 'use Write tool to save markdown content' and verify output format",
       "File output may be tool_use JSON instead of markdown: Add explicit requirement 'file content must be markdown format, not JSON tool call records'"
     ],
-    "qwen3.5-plus": []
+    "qwen3.5-plus": [],
+    "kimi-for-coding": []
   }
 }
