@@ -49,7 +49,7 @@ export function startAdapterServer(
       });
 
       const openaiResult = await response.json();
-      const anthropicResult = convertResponseToAnthropic(openaiResult);
+      const anthropicResult = convertResponseToAnthropic(openaiResult, anthropicBody.tools || []);
 
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(anthropicResult));

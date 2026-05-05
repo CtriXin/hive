@@ -151,6 +151,91 @@ describe('model-proxy target URL normalization', () => {
     expect(payload).toContain('event: message_stop');
   });
 
+  it('repairs bridged streaming tool inputs before emitting Anthropic deltas', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-model-proxy-'));
+    const routesPath = path.join(tempRoot, 'model-routes.json');
+    const logs: string[] = [];
+    const originalError = console.error;
+    const upstream = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          'Connection': 'keep-alive',
+        });
+        res.write('data: {"id":"chunk-1","model":"gpt-5.4","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"run_command","arguments":"{\\"command\\":\\"node\\",\\"args\\":\\"[\\\\\\"--version\\\\\\"]\\"}"}}]},"finish_reason":null}]}\n\n');
+        res.write('data: {"id":"chunk-2","model":"gpt-5.4","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":11,"completion_tokens":5}}\n\n');
+        res.end('data: [DONE]\n\n');
+      });
+    });
+
+    console.error = (...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    };
+
+    try {
+      await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+      const upstreamPort = (upstream.address() as any).port;
+      const upstreamBaseUrl = `http://127.0.0.1:${upstreamPort}/openai`;
+      fs.writeFileSync(routesPath, JSON.stringify({
+        version: 1,
+        generated_at: new Date().toISOString(),
+        routes: {
+          'gpt-5.4': {
+            primary: {
+              provider_id: 'test-openai',
+              anthropic_base_url: upstreamBaseUrl,
+              openai_base_url: upstreamBaseUrl,
+              api_key: 'bridge-key',
+            },
+          },
+        },
+      }));
+      process.env.MMS_ROUTES_PATH = routesPath;
+
+      await ensureModelProxy();
+      registerModelProxyRoute('gpt-5.4', upstreamBaseUrl, 'bridge-key', 'openai-chat');
+
+      const resp = await fetch(`http://127.0.0.1:${getModelProxyPort()}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: 'gpt-5.4',
+          max_tokens: 16,
+          stream: true,
+          tools: [{
+            name: 'run_command',
+            input_schema: {
+              type: 'object',
+              properties: {
+                command: { type: 'string' },
+                args: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['command', 'args'],
+            },
+          }],
+          messages: [{ role: 'user', content: 'Run version check' }],
+        }),
+      });
+
+      const payload = await resp.text();
+
+      expect(resp.status).toBe(200);
+      expect(payload).toContain('"type":"tool_use"');
+      expect(payload).toContain('"name":"run_command"');
+      expect(payload).toContain('\\"args\\":[\\"--version\\"]');
+      expect(payload).not.toContain('\\"args\\":\\"');
+      expect(logs.some((line) => line.includes('tool_input_repaired tool=run_command'))).toBe(true);
+    } finally {
+      console.error = originalError;
+      await new Promise<void>((resolve, reject) => upstream.close((err) => err ? reject(err) : resolve()));
+    }
+  });
+
   it('bridges non-streaming Anthropic requests through OpenAI SSE routes', async () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-model-proxy-'));
     const routesPath = path.join(tempRoot, 'model-routes.json');

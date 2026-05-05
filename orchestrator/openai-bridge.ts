@@ -1,5 +1,7 @@
 // orchestrator/openai-bridge.ts — Shared Anthropic ↔ OpenAI bridge helpers
 
+import { logToolInputRepair, repairToolInput } from './tool-input-repair.js';
+
 interface AnthropicMessage {
   role: 'user' | 'assistant';
   content: string | Array<{
@@ -160,7 +162,16 @@ export function adaptAnthropicToOpenAI(
   };
 }
 
-export function convertResponseToAnthropic(openaiResponse: any): any {
+function parseToolArguments(raw: unknown): unknown {
+  if (typeof raw !== 'string' || !raw) return {};
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return { raw };
+  }
+}
+
+export function convertResponseToAnthropic(openaiResponse: any, anthropicTools: any[] = []): any {
   const choice = openaiResponse.choices?.[0];
   if (!choice) {
     return {
@@ -178,11 +189,17 @@ export function convertResponseToAnthropic(openaiResponse: any): any {
 
   if (choice.message?.tool_calls) {
     for (const tc of choice.message.tool_calls) {
+      const repaired = repairToolInput(
+        String(tc.function?.name || ''),
+        parseToolArguments(tc.function?.arguments),
+        anthropicTools,
+      );
+      logToolInputRepair(repaired.repair);
       content.push({
         type: 'tool_use',
         id: tc.id,
         name: tc.function.name,
-        input: JSON.parse(tc.function.arguments || '{}'),
+        input: repaired.input,
       });
     }
   }

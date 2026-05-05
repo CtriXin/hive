@@ -20,6 +20,7 @@ import {
   matchProfile,
   type ProviderProfileProtocol,
 } from '../src/provider-profiles.js';
+import { logToolInputRepair, repairToolInput } from './tool-input-repair.js';
 
 type BridgeMode = 'direct' | 'openai-chat';
 
@@ -407,18 +408,20 @@ interface OpenAiBridgeState {
   textIndex: number | null;
   content: any[];
   toolCalls: Map<number, ToolBridgeState>;
+  tools: any[];
   inputTokens: number;
   outputTokens: number;
   stopReason: string;
 }
 
-function createOpenAiBridgeState(modelId: string, inputTokens = 0): OpenAiBridgeState {
+function createOpenAiBridgeState(modelId: string, inputTokens = 0, tools: any[] = []): OpenAiBridgeState {
   return {
     model: modelId,
     nextIndex: 0,
     textIndex: null,
     content: [],
     toolCalls: new Map(),
+    tools,
     inputTokens,
     outputTokens: 0,
     stopReason: 'end_turn',
@@ -541,27 +544,32 @@ function appendToolDelta(
   if (!argsChunk) return;
 
   entry.inputChunks.push(argsChunk);
-  if (res && entry.started) {
-    emitSseEvent(res, 'content_block_delta', {
-      type: 'content_block_delta',
-      index: entry.anthropicIndex,
-      delta: {
-        type: 'input_json_delta',
-        partial_json: argsChunk,
-      },
-    });
-  }
 }
 
 function finalizeToolCalls(state: OpenAiBridgeState, res?: http.ServerResponse): void {
   for (const entry of state.toolCalls.values()) {
     maybeStartToolCall(state, entry, res);
     const rawInput = entry.inputChunks.join('');
+    let input: Record<string, unknown> = {};
     if (state.content[entry.anthropicIndex]) {
       try {
-        state.content[entry.anthropicIndex].input = rawInput ? JSON.parse(rawInput) : {};
+        const parsed = rawInput ? JSON.parse(rawInput) as unknown : {};
+        input = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
       } catch {
-        state.content[entry.anthropicIndex].input = rawInput ? { raw: rawInput } : {};
+        input = rawInput ? { raw: rawInput } : {};
+      }
+      const repaired = repairToolInput(entry.name, input, state.tools);
+      logToolInputRepair(repaired.repair);
+      state.content[entry.anthropicIndex].input = repaired.input;
+      if (res && entry.started) {
+        emitSseEvent(res, 'content_block_delta', {
+          type: 'content_block_delta',
+          index: entry.anthropicIndex,
+          delta: {
+            type: 'input_json_delta',
+            partial_json: JSON.stringify(repaired.input),
+          },
+        });
       }
     }
     if (res && entry.started) {
@@ -642,7 +650,7 @@ async function bridgeOpenAIRequest(
   }
 
   if (!response.body || rawText) {
-    const anthropicResult = convertResponseToAnthropic(JSON.parse(rawText));
+    const anthropicResult = convertResponseToAnthropic(JSON.parse(rawText), compatibleBody.tools || []);
     if (isStreaming) {
       writeAnthropicStream(res, anthropicResult);
       return;
@@ -655,6 +663,7 @@ async function bridgeOpenAIRequest(
   const state = createOpenAiBridgeState(
     compatibleBody.model,
     estimateAnthropicInputTokens(compatibleBody),
+    compatibleBody.tools || [],
   );
   if (isStreaming) {
     res.writeHead(200, {
