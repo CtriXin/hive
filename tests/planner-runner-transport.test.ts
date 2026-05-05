@@ -68,6 +68,7 @@ vi.mock('../orchestrator/hive-config.js', () => ({
     tiers: {
       planner: { model: 'glm-5-turbo', fallback: 'qwen3-max' },
       translator: { model: 'glm-5-turbo', fallback: 'qwen3-max' },
+      executor: { model: 'deepseek-v4-pro', fallback: 'glm-5-turbo' },
       discuss: { mode: 'off', model: 'glm-5-turbo', fallback: 'qwen3-max' },
     },
   })),
@@ -391,6 +392,8 @@ describe('planGoal user profile context', () => {
     const result = await planGoal('fix TypeScript planner prompt', tempDir, {}, { projectMemory: null });
 
     expect(result.plan).not.toBeNull();
+    expect(result.plan?.tasks[0]?.assigned_model).toBe('deepseek-v4-pro');
+    expect(result.plan?.tasks[0]?.assignment_reason).toContain('executor tier policy');
     expect(recallUserProfileMock).toHaveBeenCalledWith('fix TypeScript planner prompt', { topN: 2 });
 
     const plannerPrompt = safeQueryMock.mock.calls[0]?.[0]?.prompt as string;

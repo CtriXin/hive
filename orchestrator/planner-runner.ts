@@ -1027,8 +1027,17 @@ export async function planGoal(
       plan = buildPlanFromClaudeOutput(parsed, cwd);
       plan.cwd = cwd;
       for (const task of plan.tasks) {
-        task.assigned_model = registry.assignModel(task);
-        task.assignment_reason = `Assigned by registry for ${task.complexity} ${task.category} task`;
+        const assignedModel = resolveTierModel(
+          config.tiers.executor.model,
+          () => registry.assignModel(task),
+          registry,
+          'implementation',
+          config,
+        );
+        task.assigned_model = assignedModel;
+        task.assignment_reason = config.tiers.executor.model === 'auto'
+          ? `Assigned by registry for ${task.complexity} ${task.category} task`
+          : `Assigned by executor tier policy (${config.tiers.executor.model}) for ${task.complexity} ${task.category} task`;
       }
       plannerError = null;
       break;
