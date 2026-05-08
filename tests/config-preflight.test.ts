@@ -135,7 +135,7 @@ describe('config-preflight', () => {
       ms: modelId.length * 10,
       error: providerId ? undefined : undefined,
     }));
-    buildSdkEnvMock.mockImplementation((modelId: string, baseUrl: string, apiKey: string) => ({
+    buildSdkEnvMock.mockImplementation((modelId: string, baseUrl: string, apiKey: string, _wireModelId?: string) => ({
       MODEL: modelId,
       BASE: baseUrl,
       KEY: apiKey,
@@ -174,8 +174,13 @@ describe('config-preflight', () => {
     const report = await buildConfigPreflightReport('/repo');
 
     expect(report.probes.map((item) => item.stage)).toEqual(['planner', 'executor']);
-    expect(buildSdkEnvMock).toHaveBeenCalledWith('gpt-5.4', 'http://route/gpt-5.4', 'key-gpt-5.4');
-    expect(buildSdkEnvMock).toHaveBeenCalledWith('executor-model', 'http://route/executor-model', 'key-executor-model');
+    expect(buildSdkEnvMock).toHaveBeenCalledWith('gpt-5.4', 'http://route/gpt-5.4', 'key-gpt-5.4', undefined);
+    expect(buildSdkEnvMock).toHaveBeenCalledWith(
+      'executor-model',
+      'http://route/executor-model',
+      'key-executor-model',
+      undefined,
+    );
     expect(safeQueryMock).toHaveBeenCalledTimes(2);
   });
 
