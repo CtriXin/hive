@@ -107,6 +107,10 @@ REQUIRES:
 - node >= 18
 - ~/.config/mms/model-routes.json
   override with: export MMS_ROUTES_PATH=/path/to/model-routes.json
+- ~/.config/mms/model-routes.lineup.json for context/display metadata
+  override with: export MMS_LINEUP_PATH=/path/to/model-routes.lineup.json
+- ~/.config/mms/model-policy.json for the Hive whitelist/hidden model surface
+  override with: export MMS_MODEL_POLICY_PATH=/path/to/model-policy.json
 
 ENV KEYS (fallback when MMS routes are unavailable; at least one required):
   QWEN_API_KEY

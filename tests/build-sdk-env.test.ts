@@ -146,6 +146,12 @@ describe('buildSdkEnv — ANTHROPIC_BASE_URL normalization', () => {
       expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
     });
 
+    it('pins ANTHROPIC_MODEL to the MMS wire model_id when provided', () => {
+      const env = buildSdkEnv('deepseek-v4-pro', 'http://127.0.0.1:4001', 'key', 'deepseek-v4-pro[1m]');
+      expect(env.ANTHROPIC_MODEL).toBe('deepseek-v4-pro[1m]');
+      expect(env.HIVE_MODEL_PROXY_WIRE_MODEL).toBe('deepseek-v4-pro[1m]');
+    });
+
     it('does not override explicit anthropic route with inherited gateway env', () => {
       process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.com/openapi/v1';
       process.env.ANTHROPIC_AUTH_TOKEN = 'tok';

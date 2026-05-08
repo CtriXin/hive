@@ -41,7 +41,7 @@ export async function runCrossReview(
   config?: Partial<DiscussConfig>,
 ): Promise<CrossReviewResult> {
   const { reviewerModelId, cwd } = options;
-  const { baseUrl, apiKey } = resolveModelRoute(reviewerModelId, config);
+  const { baseUrl, apiKey, wireModelId } = resolveModelRoute(reviewerModelId, config);
 
   const diff = getWorktreeFullDiff(worktreePath);
 
@@ -72,9 +72,9 @@ Rules:
 - Output ONLY the JSON, no other text`;
 
   try {
-    const rawOutput = await caller.queryText(prompt, {
-      modelId: reviewerModelId,
-      baseUrl,
+  const rawOutput = await caller.queryText(prompt, {
+    modelId: wireModelId || reviewerModelId,
+    baseUrl,
       apiKey,
       cwd: cwd || worktreePath,
       maxTurns: 2,

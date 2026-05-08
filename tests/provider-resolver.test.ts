@@ -100,6 +100,20 @@ describe('provider-resolver', () => {
       expect(result.providerId).toBe('xin');
     });
 
+    it('returns MMS wire model_id when the route defines a provider alias', () => {
+      mockResolvedRoute = {
+        modelId: 'deepseek-v4-pro',
+        route: {
+          model_id: 'deepseek-v4-pro[1m]',
+          anthropic_base_url: 'http://mms-url/anthropic',
+          api_key: 'mms-key',
+          provider_id: 'deepseek',
+        },
+      };
+      const result = resolveProvider('deepseek', 'deepseek-v4-pro');
+      expect(result.wireModelId).toBe('deepseek-v4-pro[1m]');
+    });
+
     it('keeps explicit direct anthropic MMS routes for glm workers', () => {
       mockResolvedRoute = {
         modelId: 'glm-5-turbo',
@@ -157,7 +171,12 @@ describe('provider-resolver', () => {
           api_key: 'primary-key',
           provider_id: 'xin',
           fallback_routes: [
-            { anthropic_base_url: 'https://crs.adsconflux.xyz/openai', api_key: 'fallback-key', provider_id: 'companycrsopenai' },
+            {
+              model_id: 'gpt-5.4-crs',
+              anthropic_base_url: 'https://crs.adsconflux.xyz/openai',
+              api_key: 'fallback-key',
+              provider_id: 'companycrsopenai',
+            },
           ],
         },
       };
@@ -166,6 +185,7 @@ describe('provider-resolver', () => {
       expect(result.apiKey).toBe('fallback-key');
       expect(result.source).toBe('mms');
       expect(result.providerId).toBe('companycrsopenai');
+      expect(result.wireModelId).toBe('gpt-5.4-crs');
     });
 
     it('treats generic openai provider pins as auto selection for gateway models', () => {

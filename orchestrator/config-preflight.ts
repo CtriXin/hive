@@ -232,7 +232,7 @@ async function runStageProbe(
 ): Promise<ConfigPreflightProbeResult> {
   try {
     const resolved = resolveProviderForModel(modelId);
-    const env = buildSdkEnv(modelId, resolved.baseUrl, resolved.apiKey);
+    const env = buildSdkEnv(modelId, resolved.baseUrl, resolved.apiKey, resolved.wireModelId);
     const result = await safeQuery({
       prompt: [
         'This is a Hive config smoke test.',

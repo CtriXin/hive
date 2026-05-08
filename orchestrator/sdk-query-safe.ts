@@ -6,10 +6,12 @@
 import { query } from '@anthropic-ai/claude-code';
 import type { SDKMessage } from '@anthropic-ai/claude-code';
 import {
+  consumeModelProxyEvidence,
   ensureModelProxy,
   getModelProxyPort,
   registerModelProxyRoute,
 } from './model-proxy.js';
+import type { CacheTransportEvidence, CacheTransportEvidenceUsage } from './types.js';
 
 const DEFAULT_WORKER_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
 
@@ -29,6 +31,7 @@ export interface SafeQueryOptions {
 export interface SafeQueryResult {
   messages: SDKMessage[];
   exitError: Error | null;
+  transport_evidence?: CacheTransportEvidence[];
 }
 
 /**
@@ -40,7 +43,8 @@ export async function safeQuery(opts: SafeQueryOptions): Promise<SafeQueryResult
     throw new Error('safeQuery requires explicit options.model to avoid implicit Claude fallback');
   }
   assertClaudeDisabled(opts.options.model);
-  opts.options.env = await prepareSdkEnvForQuery(opts.options.model, opts.options.env);
+  const queryModel = opts.options.model;
+  opts.options.env = await prepareSdkEnvForQuery(queryModel, opts.options.env);
   assertClaudeManualOnlyGuard(opts.options.model, opts.options.env);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
   let timeoutHandle: NodeJS.Timeout | null = null;
@@ -52,7 +56,9 @@ export async function safeQuery(opts: SafeQueryOptions): Promise<SafeQueryResult
     timeoutHandle.unref?.();
   });
   try {
-    return await Promise.race([claudeCodeQuery(opts), timeoutPromise]);
+    const result = await Promise.race([claudeCodeQuery(opts), timeoutPromise]);
+    result.transport_evidence = collectTransportEvidence(queryModel, opts.options.env, result.messages);
+    return result;
   } finally {
     if (timeoutHandle) {
       clearTimeout(timeoutHandle);
@@ -68,6 +74,11 @@ async function prepareSdkEnvForQuery(modelId: string, env: Record<string, string
 
   const baseUrl = env.HIVE_MODEL_PROXY_BASE_URL?.trim();
   const apiKey = env.HIVE_MODEL_PROXY_API_KEY?.trim();
+  const wireModel = env.HIVE_MODEL_PROXY_WIRE_MODEL?.trim();
+  const providerId = env.HIVE_MODEL_PROXY_PROVIDER_ID?.trim() || env.HIVE_MMS_PROVIDER_ID?.trim() || '';
+  const profileId = env.HIVE_MODEL_PROXY_PROFILE_ID?.trim() || env.HIVE_MMS_PROVIDER_PROFILE?.trim() || '';
+  const fallbackUsed = env.HIVE_MODEL_PROXY_FALLBACK_USED === '1' || env.HIVE_MMS_FALLBACK_USED === '1';
+  const fallbackReason = env.HIVE_MODEL_PROXY_FALLBACK_REASON?.trim() || env.HIVE_MMS_FALLBACK_REASON?.trim() || '';
   if (!baseUrl || !apiKey) {
     throw new Error(`Model proxy bridge is missing route config for "${modelId}"`);
   }
@@ -77,14 +88,77 @@ async function prepareSdkEnvForQuery(modelId: string, env: Record<string, string
     throw new Error(`Model proxy is unavailable for "${modelId}"`);
   }
 
-  registerModelProxyRoute(modelId, baseUrl, apiKey, proxyMode);
+  if (wireModel && wireModel !== modelId) {
+    registerModelProxyRoute(modelId, baseUrl, apiKey, proxyMode, providerId, profileId, wireModel, fallbackUsed, fallbackReason);
+  } else {
+    registerModelProxyRoute(modelId, baseUrl, apiKey, proxyMode, providerId, profileId, modelId, fallbackUsed, fallbackReason);
+  }
   const nextEnv = { ...env };
   nextEnv.ANTHROPIC_BASE_URL = `http://127.0.0.1:${getModelProxyPort()}`;
   nextEnv.ANTHROPIC_AUTH_TOKEN = 'proxy-managed';
   delete nextEnv.HIVE_MODEL_PROXY_MODE;
   delete nextEnv.HIVE_MODEL_PROXY_BASE_URL;
   delete nextEnv.HIVE_MODEL_PROXY_API_KEY;
+  delete nextEnv.HIVE_MODEL_PROXY_WIRE_MODEL;
+  delete nextEnv.HIVE_MODEL_PROXY_PROVIDER_ID;
+  delete nextEnv.HIVE_MODEL_PROXY_PROFILE_ID;
+  delete nextEnv.HIVE_MODEL_PROXY_FALLBACK_USED;
+  delete nextEnv.HIVE_MODEL_PROXY_FALLBACK_REASON;
   return nextEnv;
+}
+
+function normalizeUsageFromMessages(messages: SDKMessage[]): CacheTransportEvidenceUsage {
+  const usage: CacheTransportEvidenceUsage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cached_tokens: 0,
+  };
+  for (const msg of messages) {
+    if (msg.type !== 'result' || !(msg as any).usage) continue;
+    const raw = (msg as any).usage;
+    usage.input_tokens += Number(raw.input_tokens || raw.prompt_tokens || 0) || 0;
+    usage.output_tokens += Number(raw.output_tokens || raw.completion_tokens || 0) || 0;
+    usage.cache_read_input_tokens += Number(raw.cache_read_input_tokens || raw.cache_read_tokens || 0) || 0;
+    usage.cache_creation_input_tokens += Number(raw.cache_creation_input_tokens || raw.cache_creation_tokens || 0) || 0;
+    usage.cached_tokens += Number(raw.cached_tokens || raw.cache_tokens || raw.cache_read_tokens || raw.prompt_tokens_details?.cached_tokens || 0) || 0;
+  }
+  return usage;
+}
+
+function collectTransportEvidence(modelId: string, env: Record<string, string>, messages: SDKMessage[]): CacheTransportEvidence[] {
+  const proxyEvidence = consumeModelProxyEvidence(env.ANTHROPIC_MODEL || modelId) || consumeModelProxyEvidence(modelId);
+  const sdkUsage = normalizeUsageFromMessages(messages);
+  if (proxyEvidence) {
+    return [{
+      ...proxyEvidence,
+      usage: {
+        input_tokens: sdkUsage.input_tokens || proxyEvidence.usage.input_tokens,
+        output_tokens: sdkUsage.output_tokens || proxyEvidence.usage.output_tokens,
+        cache_read_input_tokens: proxyEvidence.usage.cache_read_input_tokens || sdkUsage.cache_read_input_tokens,
+        cache_creation_input_tokens: proxyEvidence.usage.cache_creation_input_tokens || sdkUsage.cache_creation_input_tokens,
+        cached_tokens: proxyEvidence.usage.cached_tokens || sdkUsage.cached_tokens,
+      },
+    }];
+  }
+  const requestUrl = env.HIVE_MMS_REQUEST_URL || '';
+  const requestPath = env.HIVE_MMS_REQUEST_PATH || '';
+  if (!requestUrl && !requestPath) return [];
+  return [{
+    schema: 'cache_transport_evidence.v1',
+    model: env.ANTHROPIC_MODEL || modelId,
+    provider_id: env.HIVE_MMS_PROVIDER_ID || '',
+    protocol: env.HIVE_MMS_PROTOCOL || 'anthropic_messages',
+    request_url: requestUrl,
+    request_path: requestPath,
+    route_source: env.HIVE_MMS_ROUTE_SOURCE || 'mms:model-routes.json',
+    provider_profile: env.HIVE_MMS_PROVIDER_PROFILE || '',
+    fallback_used: env.HIVE_MMS_FALLBACK_USED === '1',
+    fallback_reason: env.HIVE_MMS_FALLBACK_REASON || '',
+    evidence_source: 'resolved_route',
+    usage: sdkUsage,
+  }];
 }
 
 function assertClaudeDisabled(modelId: string): void {

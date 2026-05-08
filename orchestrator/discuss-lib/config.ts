@@ -129,7 +129,7 @@ const DEFAULT_MODELS = ['kimi-k2.5', 'qwen3.5-plus', 'glm-5-turbo'];
 export function resolveModelRoute(
   modelId: string,
   config?: Partial<DiscussConfig>,
-): { baseUrl?: string; apiKey?: string } {
+): { baseUrl?: string; apiKey?: string; wireModelId?: string } {
   // 1. Direct injection
   if (config?.providers?.[modelId]) {
     const p = config.providers[modelId];
@@ -141,7 +141,7 @@ export function resolveModelRoute(
   const routes = loadModelRoutes(routesPath);
   const route = routes[modelId];
   if (route) {
-    return { baseUrl: route.anthropic_base_url, apiKey: route.api_key };
+    return { baseUrl: route.anthropic_base_url, apiKey: route.api_key, wireModelId: route.model_id || modelId };
   }
 
   // 3. No config — bare modelId
@@ -204,7 +204,7 @@ export function listDomesticModels(config?: Partial<DiscussConfig>): string[] {
 export function resolveModelOrBest(
   modelId?: string,
   config?: Partial<DiscussConfig>,
-): { modelId: string; baseUrl?: string; apiKey?: string } | null {
+): { modelId: string; baseUrl?: string; apiKey?: string; wireModelId?: string } | null {
   if (modelId) {
     const route = resolveModelRoute(modelId, config);
     return { modelId, ...route };

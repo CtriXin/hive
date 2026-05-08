@@ -16,7 +16,7 @@ import { buildTaskFingerprint } from './task-fingerprint.js';
 import { getModelForTask, isModelBlacklisted, loadConfig } from './hive-config.js';
 import { resolveProjectPath } from './project-paths.js';
 import { resolveProvider as resolveConfiguredProvider, getAllProviders } from './provider-resolver.js';
-import { isClaudeCodeDirectRoute, loadMmsRoutes, resolveModelRoute } from './mms-routes-loader.js';
+import { getMmsLineupEntry, isClaudeCodeDirectRoute, loadMmsRoutes, resolveModelRoute } from './mms-routes-loader.js';
 import type { StaticModelConfig, StaticClaudeTierConfig, StaticCapabilitiesConfig } from './model-defaults.js';
 import { normalizeModelId, titleCaseModelId, inferMaxComplexity, guessProviderFamily } from './model-defaults.js';
 import {
@@ -124,9 +124,13 @@ export class ModelRegistry {
       if (modelId.startsWith('_')) continue;
 
       const existing = this.models.get(modelId);
+      const lineupContext = getMmsLineupEntry(modelId)?.primary?.max_context_tokens;
       if (existing) {
         // Inject MMS priority into existing model (from model-capabilities.json)
         existing.mms_priority = route.priority ?? 0;
+        if (typeof lineupContext === 'number' && Number.isFinite(lineupContext)) {
+          existing.context_window = lineupContext;
+        }
         continue;
       }
 
@@ -136,7 +140,7 @@ export class ModelRegistry {
         strengths: family.strengths,
         avoid_tags: family.avoid_tags,
         scores: family.scores,
-        context_window: family.context_window,
+        context_window: typeof lineupContext === 'number' && Number.isFinite(lineupContext) ? lineupContext : family.context_window,
         cost_per_1k: family.cost_per_1k,
         speed_tier: 'balanced',
         mms_priority: route.priority ?? 0,

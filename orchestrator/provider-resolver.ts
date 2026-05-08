@@ -62,6 +62,7 @@ function loadProviders(): ProvidersConfig {
 export interface ResolvedProvider {
   baseUrl: string;
   apiKey: string;
+  wireModelId?: string;
   routeMode?: 'direct' | 'bridge' | 'openai-chat';
   transportProtocol?: ProviderProfileProtocol;
   profileId?: string;
@@ -109,6 +110,7 @@ type ProviderRouteLike = {
   anthropic_base_url: string;
   api_key: string;
   provider_id: string;
+  model_id?: string;
   openai_base_url?: string;
   cli_modes?: Record<string, string>;
   capabilities?: string[];
@@ -224,6 +226,9 @@ function buildResolvedProviderFromMms(
   modelId: string,
   route: ProviderRouteLike,
 ): ResolvedProvider {
+  const wireModelId = typeof route.model_id === 'string' && route.model_id.trim()
+    ? route.model_id.trim()
+    : modelId;
   const profileProbeUrl = route.anthropic_base_url || route.openai_base_url || '';
   const profile = matchProfile(modelId, profileProbeUrl, route.provider_id, '', route);
   const prefersAnthropic = profile?.protocol_preference === 'anthropic_first'
@@ -235,6 +240,7 @@ function buildResolvedProviderFromMms(
     return {
       baseUrl,
       apiKey: route.api_key,
+      wireModelId,
       routeMode: 'direct',
       transportProtocol: 'anthropic_messages',
       profileId: profile.profileId,
@@ -250,6 +256,7 @@ function buildResolvedProviderFromMms(
       return {
         baseUrl,
         apiKey: route.api_key,
+        wireModelId,
         routeMode: 'openai-chat',
         transportProtocol: 'openai_chat',
         profileId: profile.profileId,
@@ -269,6 +276,7 @@ function buildResolvedProviderFromMms(
   return {
     baseUrl: route.anthropic_base_url,
     apiKey: route.api_key,
+    wireModelId,
     routeMode: 'direct',
     source: 'mms',
     providerId: route.provider_id,
@@ -586,8 +594,10 @@ export async function quickPing(
     const canonicalModelId = normalizeModelId(modelId);
     let url: string;
     let apiKey: string;
+    let requestModelId = canonicalModelId;
     try {
       const resolved = resolveProvider(providerId || '', canonicalModelId);
+      requestModelId = resolved.wireModelId || canonicalModelId;
       const normalizedBaseUrl = resolved.baseUrl.replace(/\/+$/, '');
       if (shouldUseOpenAiChatBridge(canonicalModelId, normalizedBaseUrl)) {
         url = resolveOpenAIChatTargetUrl(normalizedBaseUrl);
@@ -621,13 +631,13 @@ export async function quickPing(
         },
       body: JSON.stringify(useOpenAiChat
         ? {
-          model: canonicalModelId,
+          model: requestModelId,
           max_tokens: 1,
           stream: true,
           messages: [{ role: 'user', content: 'ping' }],
         }
         : {
-          model: canonicalModelId,
+          model: requestModelId,
           max_tokens: 1,
           stream: true,
           messages: [{ role: 'user', content: 'ping' }],

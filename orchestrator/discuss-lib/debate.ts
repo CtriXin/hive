@@ -112,10 +112,10 @@ async function callModel(
   cwd: string,
   config?: Partial<DiscussConfig>,
 ): Promise<DebateRoundResult> {
-  const { baseUrl, apiKey } = resolveModelRoute(modelId, config);
+  const { baseUrl, apiKey, wireModelId } = resolveModelRoute(modelId, config);
   try {
     const raw = await caller.queryText(prompt, {
-      modelId, baseUrl, apiKey, cwd, maxTurns: 3, timeoutMs: 180_000,
+      modelId: wireModelId || modelId, baseUrl, apiKey, cwd, maxTurns: 3, timeoutMs: 180_000,
     });
     const reply = parseDiscussionReply(raw);
     return { model: modelId, reply, raw_output: raw, quality_gate: assessQuality(reply) };

@@ -421,7 +421,7 @@ export async function synthesizeWorkerDiscussRepliesWithModel(
     let env: Record<string, string>;
     try {
       const resolved = resolveProviderForModel(discussTierModel);
-      env = buildSdkEnv(discussTierModel, resolved.baseUrl, resolved.apiKey);
+      env = buildSdkEnv(discussTierModel, resolved.baseUrl, resolved.apiKey, resolved.wireModelId);
     } catch {
       if (!discussTierModel.startsWith('claude-')) {
         throw new Error(

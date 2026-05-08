@@ -46,6 +46,7 @@ const MOCK_V1_ROUTES = {
     'gpt-5.4': {
       primary: {
         provider_id: 'xin',
+        model_id: 'gpt-5.4-wire',
         anthropic_base_url: 'http://82.156.121.141:4001',
         openai_base_url: 'http://82.156.121.141:4001/openai',
         api_key: 'sk-xin',
@@ -119,6 +120,7 @@ const MOCK_COLLEAGUE_STYLE_V1_ROUTES = {
 
 // Mock file system
 let mockFileContent: string | null = null;
+let mockFiles: Record<string, string> = {};
 
 vi.mock('fs', async () => {
   const actual = await vi.importActual<typeof fs>('fs');
@@ -127,10 +129,12 @@ vi.mock('fs', async () => {
     default: {
       ...actual,
       statSync: vi.fn((p: string) => {
+        if (mockFiles[p] !== undefined) return { mtimeMs: 12345 };
         if (mockFileContent !== null) return { mtimeMs: 12345 };
         throw new Error('ENOENT');
       }),
       readFileSync: vi.fn((_p: string, _enc: string) => {
+        if (mockFiles[_p] !== undefined) return mockFiles[_p];
         if (mockFileContent !== null) return mockFileContent;
         throw new Error('ENOENT');
       }),
@@ -147,7 +151,10 @@ describe('mms-routes-loader', () => {
 
   afterEach(() => {
     delete process.env.MMS_ROUTES_PATH;
+    delete process.env.MMS_MODEL_POLICY_PATH;
+    delete process.env.MMS_POLICY_PROJECT;
     mockFileContent = null;
+    mockFiles = {};
   });
 
   describe('loadMmsRoutes', () => {
@@ -175,10 +182,30 @@ describe('mms-routes-loader', () => {
       expect(table).not.toBeNull();
       expect(table!._meta?.generated_at).toBe('2026-04-21T13:38:53.000Z');
       expect(table!.routes['gpt-5.4'].provider_id).toBe('xin');
+      expect(table!.routes['gpt-5.4'].model_id).toBe('gpt-5.4-wire');
       expect(table!.routes['gpt-5.4'].openai_base_url).toBe('http://82.156.121.141:4001/openai');
       expect(table!.routes['gpt-5.4'].fallback_routes?.[0]?.provider_id).toBe('companycrsopenai');
       expect(table!.routes['gpt-5.4'].role).toBe('primary');
       expect(table!.routes['gpt-5.4'].fallback_routes?.[0]?.role).toBe('fallback');
+    });
+
+    it('filters routes through MMS model-policy allowed_models', () => {
+      process.env.MMS_MODEL_POLICY_PATH = '/tmp/model-policy.json';
+      mockFiles['/tmp/test-routes.json'] = JSON.stringify(MOCK_V1_ROUTES);
+      mockFiles['/tmp/model-policy.json'] = JSON.stringify({
+        version: 1,
+        projects: {
+          hive: {
+            default_visible: false,
+            allowed_models: ['kimi-for-coding'],
+          },
+        },
+      });
+
+      const table = loadMmsRoutes();
+
+      expect(Object.keys(table!.routes)).toEqual(['kimi-for-coding']);
+      expect(resolveModelRoute('qwen3-max')).toBeNull();
     });
   });
 

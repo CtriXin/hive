@@ -9,6 +9,15 @@ import { shouldUseOpenAiChatBridge } from './transport-routing.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+export interface SdkRouteMetadata {
+  providerId?: string;
+  profileId?: string;
+  protocol?: 'anthropic_messages' | 'openai_chat_completions' | 'openai_responses' | string;
+  fallbackUsed?: boolean;
+  fallbackReason?: string;
+  routeSource?: string;
+}
+
 /**
  * Build env for Claude Code SDK query() calls.
  * Copies a sanitized parent env, strips auth-bearing Claude variables,
@@ -19,6 +28,11 @@ const __dirname = path.dirname(__filename);
  */
 function stripV1Suffix(url: string): string {
   return url.replace(/\/v1\/?$/, '');
+}
+
+function requestUrlFor(baseUrl: string, requestPath: string): string {
+  const normalizedBase = baseUrl.replace(/\/$/, '');
+  return `${normalizedBase}${requestPath}`;
 }
 
 const SDK_ENV_BLOCKED_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_'];
@@ -79,9 +93,16 @@ function ensureSdkIsolationEnv(env: Record<string, string>): void {
   env.XDG_STATE_HOME = xdgStateHome;
 }
 
-export function buildSdkEnv(model: string, baseUrl?: string, apiKey?: string): Record<string, string> {
+export function buildSdkEnv(
+  model: string,
+  baseUrl?: string,
+  apiKey?: string,
+  wireModel?: string,
+  routeMeta: SdkRouteMetadata = {},
+): Record<string, string> {
   const env = copyParentEnvForSdk();
-  const canonicalModel = normalizeModelId(model);
+  const logicalModel = normalizeModelId(model);
+  const canonicalModel = normalizeModelId(wireModel || model);
   const isClaudeModel = canonicalModel.startsWith('claude-');
   const explicitApiKey = typeof apiKey === 'string' ? apiKey.trim() : '';
   const normalizedExplicitBaseUrl = baseUrl ? stripV1Suffix(baseUrl) : undefined;
@@ -107,6 +128,14 @@ export function buildSdkEnv(model: string, baseUrl?: string, apiKey?: string): R
   env.ANTHROPIC_DEFAULT_HAIKU_MODEL = canonicalModel;
   env.ANTHROPIC_REASONING_MODEL = canonicalModel;
   env.CLAUDE_CODE_SUBAGENT_MODEL = canonicalModel;
+  if (canonicalModel !== logicalModel) {
+    env.HIVE_MODEL_PROXY_WIRE_MODEL = canonicalModel;
+  }
+  env.HIVE_MMS_ROUTE_SOURCE = routeMeta.routeSource || 'mms:model-routes.json';
+  if (routeMeta.providerId) env.HIVE_MMS_PROVIDER_ID = routeMeta.providerId;
+  if (routeMeta.profileId) env.HIVE_MMS_PROVIDER_PROFILE = routeMeta.profileId;
+  if (routeMeta.fallbackUsed) env.HIVE_MMS_FALLBACK_USED = '1';
+  if (routeMeta.fallbackReason) env.HIVE_MMS_FALLBACK_REASON = routeMeta.fallbackReason;
 
   // Non-Claude models need protocol adaptation.
   // GPT/Gemini/O-series always prefer the OpenAI chat bridge.
@@ -131,16 +160,27 @@ export function buildSdkEnv(model: string, baseUrl?: string, apiKey?: string): R
   if (explicitNeedsOpenAiChatBridge) {
     env.HIVE_MODEL_PROXY_MODE = 'openai-chat';
     env.HIVE_MODEL_PROXY_BASE_URL = normalizedExplicitBaseUrl;
+    env.HIVE_MODEL_PROXY_PROVIDER_ID = routeMeta.providerId || '';
+    env.HIVE_MODEL_PROXY_PROFILE_ID = routeMeta.profileId || '';
+    if (routeMeta.fallbackUsed) env.HIVE_MODEL_PROXY_FALLBACK_USED = '1';
+    if (routeMeta.fallbackReason) env.HIVE_MODEL_PROXY_FALLBACK_REASON = routeMeta.fallbackReason;
     if (explicitApiKey) {
       env.HIVE_MODEL_PROXY_API_KEY = explicitApiKey;
     }
   } else if (hasExplicitRoute && isNonClaude && explicitNeedsProxy) {
     env.HIVE_MODEL_PROXY_MODE = 'direct';
     env.HIVE_MODEL_PROXY_BASE_URL = normalizedExplicitBaseUrl;
+    env.HIVE_MODEL_PROXY_PROVIDER_ID = routeMeta.providerId || '';
+    env.HIVE_MODEL_PROXY_PROFILE_ID = routeMeta.profileId || '';
+    if (routeMeta.fallbackUsed) env.HIVE_MODEL_PROXY_FALLBACK_USED = '1';
+    if (routeMeta.fallbackReason) env.HIVE_MODEL_PROXY_FALLBACK_REASON = routeMeta.fallbackReason;
     if (explicitApiKey) {
       env.HIVE_MODEL_PROXY_API_KEY = explicitApiKey;
     }
   } else if (hasExplicitRoute) {
+    env.HIVE_MMS_PROTOCOL = routeMeta.protocol || 'anthropic_messages';
+    env.HIVE_MMS_REQUEST_PATH = '/v1/messages';
+    env.HIVE_MMS_REQUEST_URL = requestUrlFor(normalizedExplicitBaseUrl, '/v1/messages');
     env.ANTHROPIC_BASE_URL = normalizedExplicitBaseUrl;
     if (explicitApiKey) {
       env.ANTHROPIC_AUTH_TOKEN = explicitApiKey;

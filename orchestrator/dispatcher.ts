@@ -13,12 +13,14 @@ import {
   type CollabStatusSnapshot,
   type BenchmarkRoutingPolicy,
   type ProviderFailureSubtype,
+  type CacheTransportEvidence,
 } from './types.js';
 import { getTaskExecutionContract } from './task-contract.js';
 import {
   isUnsupportedMmsTransportError,
   resolveProvider,
   quickPing,
+  type ResolvedProvider,
 } from './provider-resolver.js';
 import { triggerDiscussion } from './discuss-bridge.js';
 import { createWorktree, getWorktreeDiff } from './worktree-manager.js';
@@ -209,6 +211,18 @@ function configuredRouteLabel(model: string, provider?: string): string {
   return provider ? `${model}@${provider}` : `${model}@configured-route`;
 }
 
+function evidenceProtocolFor(provider: Pick<ResolvedProvider, 'routeMode' | 'transportProtocol'>): string {
+  if (provider.routeMode === 'openai-chat' || provider.transportProtocol === 'openai_chat') {
+    return 'openai_chat_completions';
+  }
+  return 'anthropic_messages';
+}
+
+function appendTransportEvidence(target: CacheTransportEvidence[], evidence?: CacheTransportEvidence[]): void {
+  if (!evidence?.length) return;
+  target.push(...evidence);
+}
+
 function resolveDispatchProvider(
   modelId: string,
   defaultProvider: string,
@@ -273,6 +287,9 @@ interface ResolvedWorkerFallback {
   provider: string;
   baseUrl: string;
   apiKey: string;
+  wireModelId?: string;
+  routeProtocol?: string;
+  profileId?: string;
 }
 
 function isHardPingFailure(error?: string): boolean {
@@ -349,6 +366,9 @@ async function resolveRunnableFallback(
             provider,
             baseUrl: resolved.baseUrl,
             apiKey: resolved.apiKey,
+            wireModelId: resolved.wireModelId,
+            routeProtocol: evidenceProtocolFor(resolved),
+            profileId: resolved.profileId,
           };
           return null;
         }
@@ -361,6 +381,9 @@ async function resolveRunnableFallback(
         provider,
         baseUrl: resolved.baseUrl,
         apiKey: resolved.apiKey,
+        wireModelId: resolved.wireModelId,
+        routeProtocol: evidenceProtocolFor(resolved),
+        profileId: resolved.profileId,
       };
     } catch {
       excludedModels.add(candidate);
@@ -439,10 +462,17 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
   // 1. Resolve provider (MMS route → providers.json fallback)
   let baseUrl: string;
   let apiKey: string;
+  let wireModelId: string | undefined;
+  let routeProtocol = 'anthropic_messages';
+  let routeProfileId = '';
+  const transportEvidence: CacheTransportEvidence[] = [];
   try {
     const resolvedProvider = resolveProvider(currentProvider, config.model);
     baseUrl = resolvedProvider.baseUrl;
     apiKey = resolvedProvider.apiKey;
+    wireModelId = resolvedProvider.wireModelId;
+    routeProtocol = evidenceProtocolFor(resolvedProvider);
+    routeProfileId = resolvedProvider.profileId || '';
     currentProvider = resolvedProvider.providerId || currentProvider;
   } catch (err) {
     if (!isUnsupportedMmsTransportError(err) || !allowExecutorFallback) {
@@ -471,6 +501,9 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
       throw err;
     }
     ({ baseUrl, apiKey } = fallback);
+    wireModelId = fallback.wireModelId;
+    routeProtocol = fallback.routeProtocol || routeProtocol;
+    routeProfileId = fallback.profileId || '';
     currentModel = fallback.model;
     currentProvider = fallback.provider;
     attemptedModels.add(fallback.model);
@@ -594,7 +627,11 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
     options: {
       cwd: worktreePath,
       model: currentModel,
-      env: buildSdkEnv(currentModel, baseUrl, apiKey),
+      env: buildSdkEnv(currentModel, baseUrl, apiKey, wireModelId, {
+        providerId: currentProvider,
+        profileId: routeProfileId,
+        protocol: routeProtocol,
+      }),
       maxTurns: config.maxTurns,
     },
     onMessage: handleLiveMessage,
@@ -642,6 +679,7 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
   while (!result) {
     try {
       result = await safeQuery(queryOpts);
+      appendTransportEvidence(transportEvidence, result.transport_evidence);
       assertNoProviderApiError(result);
       if (healthStore) {
         healthStore.recordSuccess(currentProvider);
@@ -713,22 +751,35 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
 
         try {
           console.error(`⚠️ ${currentModel}@${currentProvider} ${fallbackErrorType}, trying channel ${fb.provider_id}`);
-          const fbUrl = fb.anthropic_base_url;
+          const fbResolved = resolveProvider(fb.provider_id, currentModel);
+          const fbUrl = fbResolved.baseUrl;
+          const fbWireModelId = fb.model_id || currentModel;
+          const fbFallbackReason = `channel fallback after ${currentProvider} failed with ${fallbackErrorType}`;
           result = await safeQuery({
             prompt: fullPrompt,
             options: {
               cwd: worktreePath,
               model: currentModel,
-              env: buildSdkEnv(currentModel, fbUrl, fb.api_key),
+              env: buildSdkEnv(currentModel, fbUrl, fbResolved.apiKey, fbResolved.wireModelId || fbWireModelId, {
+                providerId: fbResolved.providerId || fb.provider_id,
+                profileId: fbResolved.profileId || '',
+                protocol: evidenceProtocolFor(fbResolved),
+                fallbackUsed: true,
+                fallbackReason: fbFallbackReason,
+              }),
               maxTurns: config.maxTurns,
             },
             onMessage: handleLiveMessage,
           });
+          appendTransportEvidence(transportEvidence, result.transport_evidence);
           assertNoProviderApiError(result);
           providerFallbackUsed = true;
-          currentProvider = fb.provider_id;
+          currentProvider = fbResolved.providerId || fb.provider_id;
           baseUrl = fbUrl;
-          apiKey = fb.api_key;
+          apiKey = fbResolved.apiKey;
+          wireModelId = fbResolved.wireModelId || fbWireModelId;
+          routeProtocol = evidenceProtocolFor(fbResolved);
+          routeProfileId = fbResolved.profileId || '';
           recordProviderDecision(requestedProvider, fallbackErrorType, 'fallback', `channel fallback to ${fb.provider_id}`, {
             dispatchAffected: true,
             fallbackProvider: fb.provider_id,
@@ -787,6 +838,9 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
       ensureStageModelAllowed('executor', currentModel);
       baseUrl = fallback.baseUrl;
       apiKey = fallback.apiKey;
+      wireModelId = fallback.wireModelId;
+      routeProtocol = fallback.routeProtocol || 'anthropic_messages';
+      routeProfileId = fallback.profileId || '';
       recordProviderDecision(requestedProvider, fallbackErrorType, 'fallback', `model fallback to ${currentModel}`, {
         dispatchAffected: true,
         fallbackProvider: currentProvider,
@@ -805,11 +859,18 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
         options: {
           cwd: worktreePath,
           model: currentModel,
-          env: buildSdkEnv(currentModel, fallback.baseUrl, fallback.apiKey),
+          env: buildSdkEnv(currentModel, fallback.baseUrl, fallback.apiKey, fallback.wireModelId, {
+            providerId: currentProvider,
+            profileId: routeProfileId,
+            protocol: routeProtocol,
+            fallbackUsed: true,
+            fallbackReason: `model fallback after ${requestedModel}@${requestedProvider} failed with ${fallbackErrorType}`,
+          }),
           maxTurns: config.maxTurns,
         },
         onMessage: handleLiveMessage,
       });
+      appendTransportEvidence(transportEvidence, result.transport_evidence);
       assertNoProviderApiError(result);
     }
   }
@@ -874,11 +935,18 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
               resume: sessionId,
               cwd: worktreePath,
               model: currentModel,
-              env: buildSdkEnv(currentModel, baseUrl, apiKey),
+              env: buildSdkEnv(currentModel, baseUrl, apiKey, wireModelId, {
+                providerId: currentProvider,
+                profileId: routeProfileId,
+                protocol: routeProtocol,
+                fallbackUsed: providerFallbackUsed,
+                fallbackReason: providerFallbackUsed ? 'resume after worker discuss on fallback route' : '',
+              }),
               maxTurns: config.maxTurns,
             },
             onMessage: handleLiveMessage,
           });
+          appendTransportEvidence(transportEvidence, resumeResult.transport_evidence);
 
           for (const resumeMsg of resumeResult.messages) {
             const rType = categorizeMessage(resumeMsg);
@@ -944,6 +1012,7 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
       provider_fallback_used: providerFallbackUsed,
       provider: currentProvider,
       requested_provider: requestedProvider,
+      transport_evidence: transportEvidence,
     };
   } catch (err) {
     if (!workerStarted) {
@@ -999,6 +1068,7 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
       provider_failure_subtype: providerFailureSubtype,
       provider_fallback_used: providerFallbackUsed,
       provider: currentProvider,
+      transport_evidence: transportEvidence,
     };
     throw attachWorkerFailureResult(err, workerResult);
   }
@@ -1231,6 +1301,7 @@ export async function dispatchBatch(
           execution_contract: cfg.execution_contract,
           provider_failure_subtype: failureSubtype,
           provider_fallback_used: fallbackUsed,
+          transport_evidence: [],
         };
       };
 

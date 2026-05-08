@@ -180,7 +180,7 @@ async function callExtractorModel(prompt: string): Promise<ExtractorOutput> {
     let env: Record<string, string>;
     try {
       const resolved = resolveProviderForModel(EXTRACTOR_MODEL);
-      env = buildSdkEnv(EXTRACTOR_MODEL, resolved.baseUrl, resolved.apiKey);
+      env = buildSdkEnv(EXTRACTOR_MODEL, resolved.baseUrl, resolved.apiKey, resolved.wireModelId);
     } catch {
       env = buildSdkEnv(EXTRACTOR_MODEL);
     }

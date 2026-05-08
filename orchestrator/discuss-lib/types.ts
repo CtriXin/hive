@@ -150,6 +150,7 @@ export interface GroupDebateResult {
 export interface ModelRoute {
   anthropic_base_url: string;
   api_key: string;
+  model_id?: string;
   provider_id?: string;
   use_count?: number;
   priority?: number;

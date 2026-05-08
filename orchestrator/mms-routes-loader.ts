@@ -10,6 +10,7 @@ export interface MmsRoute {
   anthropic_base_url: string;
   api_key: string;
   provider_id: string;
+  model_id?: string;
   use_count?: number;
   priority?: number;
   role: string;
@@ -25,6 +26,7 @@ export interface MmsFallbackRoute {
   anthropic_base_url: string;
   api_key: string;
   provider_id: string;
+  model_id?: string;
   use_count?: number;
   priority?: number;
   role: string;
@@ -36,13 +38,51 @@ export interface MmsFallbackRoute {
 }
 
 export interface MmsRouteTable {
-  _meta?: { generated_at: string; generator: string };
+  _meta?: Record<string, unknown>;
   routes: Record<string, MmsRoute>;
 }
 
 interface RouteCache {
   mtimeMs: number;
+  policyMtimeMs: number | null;
+  policyPath: string;
+  policyProject: string;
   table: MmsRouteTable;
+}
+
+export interface MmsLineupLeaf {
+  provider_id?: string;
+  model_id?: string;
+  max_context_tokens?: number;
+  context_reference_url?: string;
+  context_reference_checked_at?: string;
+}
+
+export interface MmsLineupEntry {
+  primary?: MmsLineupLeaf;
+  fallbacks?: MmsLineupLeaf[];
+  display_name?: string;
+  tier?: string;
+  priority?: number;
+  tags?: string[];
+}
+
+export interface MmsLineupTable {
+  version?: number;
+  generated_at?: string;
+  source_routes_hash?: string;
+  routes: Record<string, MmsLineupEntry>;
+}
+
+interface LineupCache {
+  path: string;
+  mtimeMs: number;
+  table: MmsLineupTable;
+}
+
+interface MmsModelPolicy {
+  models?: Record<string, unknown>;
+  projects?: Record<string, unknown>;
 }
 
 function normalizeResolvedRoute(route: MmsRoute): MmsRoute {
@@ -93,6 +133,7 @@ function getMmsRoutesPath(): string {
 }
 
 let cache: RouteCache | null = null;
+let lineupCache: LineupCache | null = null;
 
 function getMtimeMs(filePath: string): number | null {
   try {
@@ -105,11 +146,20 @@ function getMtimeMs(filePath: string): number | null {
 export function loadMmsRoutes(): MmsRouteTable | null {
   const routesPath = getMmsRoutesPath();
   const mtimeMs = getMtimeMs(routesPath);
+  const policyPath = getMmsPolicyPath();
+  const policyMtimeMs = getMtimeMs(policyPath);
+  const policyProject = getMmsPolicyProject();
   if (mtimeMs === null) {
     return null;
   }
 
-  if (cache && cache.mtimeMs === mtimeMs) {
+  if (
+    cache &&
+    cache.mtimeMs === mtimeMs &&
+    cache.policyMtimeMs === policyMtimeMs &&
+    cache.policyPath === policyPath &&
+    cache.policyProject === policyProject
+  ) {
     return cache.table;
   }
 
@@ -119,11 +169,153 @@ export function loadMmsRoutes(): MmsRouteTable | null {
     if (!parsed || !parsed.routes || typeof parsed.routes !== 'object') {
       return null;
     }
-    cache = { mtimeMs, table: parsed };
-    return parsed;
+    const filtered = applyMmsModelPolicy(parsed, loadMmsModelPolicy(policyPath), policyProject);
+    cache = { mtimeMs, policyMtimeMs, policyPath, policyProject, table: filtered };
+    return filtered;
   } catch {
     return null;
   }
+}
+
+function getMmsPolicyPath(): string {
+  const explicit = process.env.MMS_MODEL_POLICY_PATH || process.env.MMS_POLICY_PATH;
+  if (explicit) return explicit;
+  const routesPath = getMmsRoutesPath();
+  return path.join(path.dirname(routesPath), 'model-policy.json');
+}
+
+function getMmsPolicyProject(): string {
+  return (process.env.MMS_POLICY_PROJECT || process.env.HIVE_MMS_POLICY_PROJECT || 'hive').trim() || 'hive';
+}
+
+function loadMmsModelPolicy(policyPath: string): MmsModelPolicy | null {
+  if (getMtimeMs(policyPath) === null) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(policyPath, 'utf-8')) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as MmsModelPolicy : null;
+  } catch {
+    return null;
+  }
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter(Boolean) : [];
+}
+
+function projectPolicy(policy: MmsModelPolicy | null, project: string): Record<string, unknown> {
+  const projects = policy?.projects;
+  const direct = projects && typeof projects === 'object' ? projects[project] : null;
+  return direct && typeof direct === 'object' && !Array.isArray(direct) ? direct as Record<string, unknown> : {};
+}
+
+function modelPolicy(policy: MmsModelPolicy | null, modelId: string): Record<string, unknown> {
+  const models = policy?.models;
+  const direct = models && typeof models === 'object' ? models[modelId] : null;
+  return direct && typeof direct === 'object' && !Array.isArray(direct) ? direct as Record<string, unknown> : {};
+}
+
+function isPolicyModelVisible(policy: MmsModelPolicy | null, project: string, modelId: string): boolean {
+  if (!policy) return true;
+  const projectConfig = projectPolicy(policy, project);
+  const allowed = new Set(stringList(projectConfig.allowed_models));
+  const hidden = new Set([...stringList(projectConfig.hidden_models), ...stringList(projectConfig.disabled_models)]);
+  const defaultVisible = projectConfig.default_visible !== false;
+  if (hidden.has(modelId)) return false;
+  if (allowed.size > 0 || projectConfig.default_visible === false) return allowed.has(modelId);
+
+  const config = modelPolicy(policy, modelId);
+  const hideIn = stringList(config.hide_in);
+  const showIn = stringList(config.show_in);
+  if (config.visible === false || config.hidden === true || hideIn.includes(project)) return false;
+  if (showIn.length > 0 && !showIn.includes(project)) return false;
+  return defaultVisible;
+}
+
+function applyMmsModelPolicy(table: MmsRouteTable, policy: MmsModelPolicy | null, project: string): MmsRouteTable {
+  if (!policy) return table;
+  const routes = Object.fromEntries(
+    Object.entries(table.routes).filter(([modelId]) => isPolicyModelVisible(policy, project, modelId)),
+  );
+  return {
+    ...table,
+    _meta: {
+      ...(table._meta ?? {}),
+      model_policy_project: project,
+      model_policy_applied: true,
+    },
+    routes,
+  };
+}
+
+function getMmsLineupPath(): string {
+  const explicit = process.env.MMS_LINEUP_PATH || process.env.MMS_ROUTES_LINEUP_PATH;
+  if (explicit) return explicit;
+  const routesPath = getMmsRoutesPath();
+  return path.join(path.dirname(routesPath), 'model-routes.lineup.json');
+}
+
+function normalizeLineupLeaf(value: unknown): MmsLineupLeaf | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  return {
+    ...(typeof record.provider_id === 'string' ? { provider_id: record.provider_id } : {}),
+    ...(typeof record.model_id === 'string' ? { model_id: record.model_id } : {}),
+    ...(typeof record.max_context_tokens === 'number' ? { max_context_tokens: record.max_context_tokens } : {}),
+    ...(typeof record.context_reference_url === 'string' ? { context_reference_url: record.context_reference_url } : {}),
+    ...(typeof record.context_reference_checked_at === 'string' ? { context_reference_checked_at: record.context_reference_checked_at } : {}),
+  };
+}
+
+function normalizeLineupEntry(value: unknown): MmsLineupEntry | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const fallbacks = Array.isArray(record.fallbacks)
+    ? record.fallbacks.map(normalizeLineupLeaf).filter((item): item is MmsLineupLeaf => Boolean(item))
+    : [];
+  return {
+    ...(normalizeLineupLeaf(record.primary) ? { primary: normalizeLineupLeaf(record.primary) } : {}),
+    ...(fallbacks.length ? { fallbacks } : {}),
+    ...(typeof record.display_name === 'string' ? { display_name: record.display_name } : {}),
+    ...(typeof record.tier === 'string' ? { tier: record.tier } : {}),
+    ...(typeof record.priority === 'number' ? { priority: record.priority } : {}),
+    ...(Array.isArray(record.tags) ? { tags: record.tags.filter((item): item is string => typeof item === 'string') } : {}),
+  };
+}
+
+export function loadMmsLineup(): MmsLineupTable | null {
+  const lineupPath = getMmsLineupPath();
+  const mtimeMs = getMtimeMs(lineupPath);
+  if (mtimeMs === null) return null;
+  if (lineupCache && lineupCache.path === lineupPath && lineupCache.mtimeMs === mtimeMs) {
+    return lineupCache.table;
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(lineupPath, 'utf-8')) as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const record = raw as Record<string, unknown>;
+    const rawRoutes = record.routes && typeof record.routes === 'object' && !Array.isArray(record.routes)
+      ? record.routes as Record<string, unknown>
+      : {};
+    const routes: Record<string, MmsLineupEntry> = {};
+    for (const [modelId, entry] of Object.entries(rawRoutes)) {
+      const normalized = normalizeLineupEntry(entry);
+      if (normalized) routes[modelId] = normalized;
+    }
+    const table: MmsLineupTable = {
+      ...(typeof record.version === 'number' ? { version: record.version } : {}),
+      ...(typeof record.generated_at === 'string' ? { generated_at: record.generated_at } : {}),
+      ...(typeof record.source_routes_hash === 'string' ? { source_routes_hash: record.source_routes_hash } : {}),
+      routes,
+    };
+    lineupCache = { path: lineupPath, mtimeMs, table };
+    return table;
+  } catch {
+    return null;
+  }
+}
+
+export function getMmsLineupEntry(modelId: string): MmsLineupEntry | undefined {
+  return loadMmsLineup()?.routes[modelId];
 }
 
 export interface ResolvedModelRoute {
@@ -260,7 +452,14 @@ export function resolveModelByPrefix(
     return { modelId: resolved, route: normalizeResolvedRoute(table.routes[resolved]) };
   }
 
-  return null;
+  const lower = prefix.toLowerCase();
+  const matches = Object.entries(table.routes).filter(([modelId]) => modelId.toLowerCase().startsWith(lower));
+  matches.sort((a, b) => {
+    const priorityDelta = (b[1].priority ?? 0) - (a[1].priority ?? 0);
+    return priorityDelta || b[0].localeCompare(a[0]);
+  });
+  const best = matches[0];
+  return best ? { modelId: best[0], route: normalizeResolvedRoute(best[1]) } : null;
 }
 
 /**
@@ -278,6 +477,7 @@ export function isMmsAvailable(): boolean {
 
 export function invalidateCache(): void {
   cache = null;
+  lineupCache = null;
   resolvedPath = null;
 }
 

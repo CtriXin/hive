@@ -19,10 +19,10 @@ import { safeQuery, extractTextFromMessages } from './sdk-query-safe.js';
 
 function resolveProviderConfig(
   modelId: string,
-): { baseUrl: string; apiKey: string } {
+): { baseUrl: string; apiKey: string; wireModelId?: string } {
   try {
     const result = resolveProviderForModel(modelId);
-    return { baseUrl: result.baseUrl, apiKey: result.apiKey };
+    return { baseUrl: result.baseUrl, apiKey: result.apiKey, wireModelId: result.wireModelId };
   } catch (err) {
     if (!modelId.startsWith('claude-') || isUnsupportedMmsTransportError(err)) {
       throw err;
@@ -168,13 +168,13 @@ async function runSingleDiscuss(
   prompt: string,
   workDir: string,
 ): Promise<DiscussionReply | null> {
-  const { baseUrl, apiKey } = resolveProviderConfig(partnerId);
+  const { baseUrl, apiKey, wireModelId } = resolveProviderConfig(partnerId);
   ensureExplicitSdkRoute(partnerId, baseUrl, apiKey);
   const result = await safeQuery({
     prompt,
     options: {
       cwd: workDir,
-      env: buildSdkEnv(partnerId, baseUrl, apiKey),
+      env: buildSdkEnv(partnerId, baseUrl, apiKey, wireModelId),
       model: partnerId,
       maxTurns: 3,
     },
@@ -310,13 +310,13 @@ async function runSinglePlanDiscuss(
   prompt: string,
   cwd: string,
 ): Promise<RawPlanReview | null> {
-  const { baseUrl, apiKey } = resolveProviderConfig(partnerId);
+  const { baseUrl, apiKey, wireModelId } = resolveProviderConfig(partnerId);
   ensureExplicitSdkRoute(partnerId, baseUrl, apiKey);
   const result = await safeQuery({
     prompt,
     options: {
       cwd,
-      env: buildSdkEnv(partnerId, baseUrl, apiKey),
+      env: buildSdkEnv(partnerId, baseUrl, apiKey, wireModelId),
       model: partnerId,
       maxTurns: 1,
     },
@@ -378,13 +378,13 @@ export async function discussPlan(
     const results = await Promise.all(
       uniquePartners.map(async (id) => {
         try {
-          const { baseUrl, apiKey } = resolveProviderConfig(id);
+          const { baseUrl, apiKey, wireModelId } = resolveProviderConfig(id);
           ensureExplicitSdkRoute(id, baseUrl, apiKey);
           const r = await safeQuery({
             prompt,
             options: {
               cwd: plan.cwd || process.cwd(),
-              env: buildSdkEnv(id, baseUrl, apiKey),
+              env: buildSdkEnv(id, baseUrl, apiKey, wireModelId),
               model: id,
               maxTurns: 1,
             },
@@ -421,13 +421,13 @@ export async function discussPlan(
       if (fallbackModel && !uniquePartners.includes(fallbackModel)) {
         console.log(`  🔄 Plan discuss: primary partners failed, trying fallback ${fallbackModel}`);
         try {
-          const { baseUrl, apiKey } = resolveProviderConfig(fallbackModel);
+          const { baseUrl, apiKey, wireModelId } = resolveProviderConfig(fallbackModel);
           ensureExplicitSdkRoute(fallbackModel, baseUrl, apiKey);
           const r = await safeQuery({
             prompt,
             options: {
               cwd: plan.cwd || process.cwd(),
-              env: buildSdkEnv(fallbackModel, baseUrl, apiKey),
+              env: buildSdkEnv(fallbackModel, baseUrl, apiKey, wireModelId),
               model: fallbackModel,
               maxTurns: 1,
             },

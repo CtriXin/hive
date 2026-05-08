@@ -27,15 +27,18 @@ function createHiveCaller(): ModelCaller {
       // Try hive's provider resolution to get baseUrl/apiKey
       let baseUrl = options.baseUrl;
       let apiKey = options.apiKey;
+      let modelId = options.modelId;
 
       if (!baseUrl) {
         const resolved = resolveProvider('', options.modelId);
         baseUrl = resolved.baseUrl;
         apiKey = resolved.apiKey;
+        modelId = resolved.wireModelId || options.modelId;
       }
 
       return defaultCaller.queryText(prompt, {
         ...options,
+        modelId,
         baseUrl,
         apiKey,
       });

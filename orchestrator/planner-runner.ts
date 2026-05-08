@@ -549,7 +549,7 @@ export async function runClaudePlanner(prompt: string, cwd: string, modelId: str
   try {
     const resolved = resolveProviderForModel(modelId);
     resolvedBaseUrl = resolved.baseUrl;
-    env = buildSdkEnv(agentModel, resolved.baseUrl, resolved.apiKey);
+    env = buildSdkEnv(agentModel, resolved.baseUrl, resolved.apiKey, resolved.wireModelId);
   } catch (err: any) {
     providerResolveFailed = err.message;
     throw new Error(
@@ -693,7 +693,7 @@ export async function synthesizeAgentBusReplies(
     let env: Record<string, string>;
     try {
       const resolved = resolveProviderForModel(discussTierModel);
-      env = buildSdkEnv(discussTierModel, resolved.baseUrl, resolved.apiKey);
+      env = buildSdkEnv(discussTierModel, resolved.baseUrl, resolved.apiKey, resolved.wireModelId);
     } catch {
       if (!discussTierModel.startsWith('claude-')) {
         throw new Error(

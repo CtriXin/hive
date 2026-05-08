@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  consumeModelProxyEvidence,
   ensureModelProxy,
   getModelProxyPort,
   inferProxyBridgeMode,
@@ -149,6 +150,75 @@ describe('model-proxy target URL normalization', () => {
     expect(payload).toContain('"type":"text_delta"');
     expect(payload).toContain('"text":"OK"');
     expect(payload).toContain('event: message_stop');
+  });
+
+  it('forwards MMS model_id aliases instead of logical route keys', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-model-proxy-'));
+    const routesPath = path.join(tempRoot, 'model-routes.json');
+    let upstreamBody = '';
+    const upstream = http.createServer((req, res) => {
+      req.setEncoding('utf8');
+      req.on('data', (chunk) => { upstreamBody += chunk; });
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'chatcmpl-wire',
+          model: 'deepseek-v4-pro[1m]',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 10, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 4 } },
+        }));
+      });
+    });
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamPort = (upstream.address() as any).port;
+    const upstreamBaseUrl = `http://127.0.0.1:${upstreamPort}/openai`;
+    fs.writeFileSync(routesPath, JSON.stringify({
+      version: 1,
+      generated_at: new Date().toISOString(),
+      routes: {
+        'deepseek-v4-pro': {
+          primary: {
+            provider_id: 'test-deepseek',
+            model_id: 'deepseek-v4-pro[1m]',
+            anthropic_base_url: upstreamBaseUrl,
+            openai_base_url: upstreamBaseUrl,
+            api_key: 'bridge-key',
+          },
+        },
+      },
+    }));
+    process.env.MMS_ROUTES_PATH = routesPath;
+
+    await ensureModelProxy();
+    const resp = await fetch(`http://127.0.0.1:${getModelProxyPort()}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'deepseek-v4-pro',
+        max_tokens: 16,
+        stream: false,
+        messages: [{ role: 'user', content: 'Reply OK' }],
+      }),
+    });
+
+    await resp.text();
+    await new Promise<void>((resolve, reject) => upstream.close((err) => err ? reject(err) : resolve()));
+
+    expect(resp.status).toBe(200);
+    expect(JSON.parse(upstreamBody).model).toBe('deepseek-v4-pro[1m]');
+    expect(consumeModelProxyEvidence('deepseek-v4-pro[1m]')).toMatchObject({
+      schema: 'cache_transport_evidence.v1',
+      model: 'deepseek-v4-pro[1m]',
+      provider_id: 'test-deepseek',
+      protocol: 'anthropic_messages',
+      request_url: `${upstreamBaseUrl}/v1/messages`,
+      request_path: '/openai/v1/messages',
+      usage: { cached_tokens: 4 },
+    });
   });
 
   it('repairs bridged streaming tool inputs before emitting Anthropic deltas', async () => {

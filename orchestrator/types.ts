@@ -183,6 +183,30 @@ export interface WorkerResult {
   provider_failure_subtype?: ProviderFailureSubtype;
   /** Phase 8A: Whether a provider fallback was used for this worker */
   provider_fallback_used?: boolean;
+  transport_evidence?: CacheTransportEvidence[];
+}
+
+export interface CacheTransportEvidenceUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+  cached_tokens: number;
+}
+
+export interface CacheTransportEvidence {
+  schema: 'cache_transport_evidence.v1';
+  model: string;
+  provider_id: string;
+  protocol: 'anthropic_messages' | 'openai_chat_completions' | 'openai_responses' | string;
+  request_url: string;
+  request_path: string;
+  route_source: string;
+  provider_profile: string;
+  fallback_used: boolean;
+  fallback_reason: string;
+  evidence_source?: 'model_proxy' | 'resolved_route' | 'sdk_result' | string;
+  usage: CacheTransportEvidenceUsage;
 }
 
 export interface WorkerMessage {

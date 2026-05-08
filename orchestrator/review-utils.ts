@@ -157,10 +157,10 @@ export async function queryModelText(
   let env: Record<string, string>;
   if (providerId) {
     const resolved = resolveConfiguredProvider(providerId, modelId);
-    env = buildSdkEnv(modelId, resolved.baseUrl, resolved.apiKey);
+    env = buildSdkEnv(modelId, resolved.baseUrl, resolved.apiKey, resolved.wireModelId);
   } else {
     const resolved = resolveProviderForModel(modelId);
-    env = buildSdkEnv(modelId, resolved.baseUrl, resolved.apiKey);
+    env = buildSdkEnv(modelId, resolved.baseUrl, resolved.apiKey, resolved.wireModelId);
   }
 
   const result = await Promise.race([

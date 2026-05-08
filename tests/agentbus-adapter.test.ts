@@ -484,7 +484,7 @@ describe('synthesizeWorkerDiscussRepliesWithModel', () => {
     await synthesizeWorkerDiscussRepliesWithModel(replies, trigger, config, 'glm-5-turbo');
 
     expect(resolveProviderForModelMock).toHaveBeenCalledWith('glm-5-turbo');
-    expect(buildSdkEnvMock).toHaveBeenCalledWith('glm-5-turbo', 'http://mock', 'key');
+    expect(buildSdkEnvMock).toHaveBeenCalledWith('glm-5-turbo', 'http://mock', 'key', undefined);
     expect(safeQueryMock).toHaveBeenCalled();
   });
 

@@ -62,7 +62,7 @@ export async function runDiscussion(
   config?: Partial<DiscussConfig>,
 ): Promise<DiscussResult> {
   const { modelId, cwd = process.cwd() } = options;
-  const { baseUrl, apiKey } = resolveModelRoute(modelId, config);
+  const { baseUrl, apiKey, wireModelId } = resolveModelRoute(modelId, config);
 
   const prompt = DISCUSS_PROMPT
     .replace('{understanding}', trigger.context || `Worker (${trigger.worker_model}) is implementing a task`)
@@ -74,7 +74,7 @@ export async function runDiscussion(
 
   try {
     const rawOutput = await caller.queryText(prompt, {
-      modelId,
+      modelId: wireModelId || modelId,
       baseUrl,
       apiKey,
       cwd,

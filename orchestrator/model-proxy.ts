@@ -21,6 +21,7 @@ import {
   type ProviderProfileProtocol,
 } from '../src/provider-profiles.js';
 import { logToolInputRepair, repairToolInput } from './tool-input-repair.js';
+import type { CacheTransportEvidence, CacheTransportEvidenceUsage } from './types.js';
 
 type BridgeMode = 'direct' | 'openai-chat';
 
@@ -31,11 +32,65 @@ interface ModelMapping {
   bridgeMode: BridgeMode;
   providerId?: string;
   profileId?: string;
+  fallbackUsed?: boolean;
+  fallbackReason?: string;
 }
 
 let proxyServer: http.Server | null = null;
 let proxyPort = 0;
 const caseMap = new Map<string, ModelMapping>();
+const evidenceByModel = new Map<string, CacheTransportEvidence>();
+
+function normalizeEvidenceUsage(usage: any): CacheTransportEvidenceUsage {
+  const promptDetails = usage?.prompt_tokens_details;
+  return {
+    input_tokens: Number(usage?.input_tokens ?? usage?.prompt_tokens ?? 0) || 0,
+    output_tokens: Number(usage?.output_tokens ?? usage?.completion_tokens ?? 0) || 0,
+    cache_read_input_tokens: Number(usage?.cache_read_input_tokens ?? usage?.cache_read_tokens ?? 0) || 0,
+    cache_creation_input_tokens: Number(usage?.cache_creation_input_tokens ?? usage?.cache_creation_tokens ?? 0) || 0,
+    cached_tokens: Number(
+      usage?.cached_tokens
+      ?? usage?.cache_tokens
+      ?? usage?.cache_read_tokens
+      ?? (promptDetails && typeof promptDetails === 'object' ? promptDetails.cached_tokens : 0)
+      ?? 0,
+    ) || 0,
+  };
+}
+
+function requestPathFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return '';
+  }
+}
+
+function recordProxyEvidence(mapping: ModelMapping, protocol: CacheTransportEvidence['protocol'], requestUrl: string, usage: any): void {
+  const evidence: CacheTransportEvidence = {
+    schema: 'cache_transport_evidence.v1',
+    model: mapping.correctName,
+    provider_id: mapping.providerId || '',
+    protocol,
+    request_url: requestUrl,
+    request_path: requestPathFromUrl(requestUrl),
+    route_source: 'mms:model-routes.json',
+    provider_profile: mapping.profileId || '',
+    fallback_used: Boolean(mapping.fallbackUsed),
+    fallback_reason: mapping.fallbackReason || '',
+    evidence_source: 'model_proxy',
+    usage: normalizeEvidenceUsage(usage),
+  };
+  evidenceByModel.set(mapping.correctName.toLowerCase(), evidence);
+}
+
+export function consumeModelProxyEvidence(modelId: string): CacheTransportEvidence | undefined {
+  const key = modelId.toLowerCase();
+  const evidence = evidenceByModel.get(key);
+  if (evidence) evidenceByModel.delete(key);
+  return evidence;
+}
 
 function needsThinkingCompatibilityShim(modelId: string): boolean {
   return /^(minimax|deepseek)/i.test(modelId);
@@ -87,15 +142,23 @@ export function registerModelProxyRoute(
   bridgeMode: BridgeMode = inferProxyBridgeMode(modelId, baseUrl),
   providerId = '',
   profileId = '',
+  wireModelId = modelId,
+  fallbackUsed = false,
+  fallbackReason = '',
 ): void {
-  caseMap.set(modelId.toLowerCase(), {
-    correctName: modelId,
+  const correctName = wireModelId.trim() || modelId;
+  const mapping = {
+    correctName,
     baseUrl,
     apiKey,
     bridgeMode,
     providerId,
     profileId,
-  });
+    fallbackUsed,
+    fallbackReason,
+  };
+  caseMap.set(modelId.toLowerCase(), mapping);
+  caseMap.set(correctName.toLowerCase(), mapping);
 }
 
 function buildCaseMap(): void {
@@ -127,6 +190,7 @@ function buildCaseMap(): void {
         : inferProxyBridgeMode(modelId, baseUrl, route),
       route.provider_id,
       profile?.profileId || '',
+      route.model_id || modelId,
     );
   }
 }
@@ -147,10 +211,11 @@ function adaptThinkingLine(line: string): string {
     .replace(/"signature"\s*:\s*"[^"]*"\s*,?\s*/g, '');
 }
 
-function logAnthropicCacheUsage(modelId: string, payload: any): void {
+function logAnthropicCacheUsage(modelId: string, payload: any): CacheTransportEvidenceUsage | undefined {
   const usage = payload?.usage;
-  if (!usage || typeof usage !== 'object') return;
-  if (!('cache_read_input_tokens' in usage) && !('cache_creation_input_tokens' in usage)) return;
+  if (!usage || typeof usage !== 'object') return undefined;
+  const normalized = normalizeEvidenceUsage(usage);
+  if (!('cache_read_input_tokens' in usage) && !('cache_creation_input_tokens' in usage)) return normalized;
   const cacheRead = Number(usage.cache_read_input_tokens || 0);
   const cacheCreated = Number(usage.cache_creation_input_tokens || 0);
   console.error(
@@ -158,20 +223,26 @@ function logAnthropicCacheUsage(modelId: string, payload: any): void {
     + ` cache_read_input_tokens=${cacheRead}`
     + ` cache_creation_input_tokens=${cacheCreated}`,
   );
+  return normalized;
 }
 
-function logAnthropicCacheUsageFromLine(modelId: string, line: string): void {
-  if (!line.startsWith('data:')) return;
+function logAnthropicCacheUsageFromLine(modelId: string, line: string): CacheTransportEvidenceUsage | undefined {
+  if (!line.startsWith('data:')) return undefined;
   const data = line.slice(5).trim();
-  if (!data || data === '[DONE]') return;
+  if (!data || data === '[DONE]') return undefined;
   try {
-    logAnthropicCacheUsage(modelId, JSON.parse(data));
+    return logAnthropicCacheUsage(modelId, JSON.parse(data));
   } catch {
     // Ignore partial/vendor-specific SSE payloads.
+    return undefined;
   }
 }
 
-function createAnthropicResponseTransform(modelId: string, adaptThinking: boolean): Transform {
+function createAnthropicResponseTransform(
+  modelId: string,
+  adaptThinking: boolean,
+  onUsage?: (usage: CacheTransportEvidenceUsage) => void,
+): Transform {
   let buffer = '';
   return new Transform({
     transform(chunk, _encoding, callback) {
@@ -181,14 +252,16 @@ function createAnthropicResponseTransform(modelId: string, adaptThinking: boolea
       buffer = lines.pop() || '';
 
       for (const line of lines) {
-        logAnthropicCacheUsageFromLine(modelId, line);
+        const usage = logAnthropicCacheUsageFromLine(modelId, line);
+        if (usage) onUsage?.(usage);
         this.push((adaptThinking ? adaptThinkingLine(line) : line) + '\n');
       }
       callback();
     },
     flush(callback) {
       if (buffer) {
-        logAnthropicCacheUsageFromLine(modelId, buffer);
+        const usage = logAnthropicCacheUsageFromLine(modelId, buffer);
+        if (usage) onUsage?.(usage);
         this.push(adaptThinking ? adaptThinkingLine(buffer) : buffer);
       }
       callback();
@@ -411,6 +484,7 @@ interface OpenAiBridgeState {
   tools: any[];
   inputTokens: number;
   outputTokens: number;
+  cachedTokens: number;
   stopReason: string;
 }
 
@@ -424,6 +498,7 @@ function createOpenAiBridgeState(modelId: string, inputTokens = 0, tools: any[] 
     tools,
     inputTokens,
     outputTokens: 0,
+    cachedTokens: 0,
     stopReason: 'end_turn',
   };
 }
@@ -644,13 +719,16 @@ async function bridgeOpenAIRequest(
     ? await response.text()
     : '';
   if (!response.ok) {
+    recordProxyEvidence(mapping, 'openai_chat_completions', adapted.url, {});
     res.writeHead(response.status, { 'Content-Type': 'application/json' });
     res.end(rawText);
     return;
   }
 
   if (!response.body || rawText) {
-    const anthropicResult = convertResponseToAnthropic(JSON.parse(rawText), compatibleBody.tools || []);
+    const parsedRaw = JSON.parse(rawText);
+    const anthropicResult = convertResponseToAnthropic(parsedRaw, compatibleBody.tools || []);
+    recordProxyEvidence(mapping, 'openai_chat_completions', adapted.url, parsedRaw?.usage || anthropicResult?.usage || {});
     if (isStreaming) {
       writeAnthropicStream(res, anthropicResult);
       return;
@@ -699,6 +777,11 @@ async function bridgeOpenAIRequest(
     if (chunk.usage?.completion_tokens) {
       state.outputTokens = chunk.usage.completion_tokens;
     }
+    if (chunk.usage?.prompt_tokens_details?.cached_tokens) {
+      state.cachedTokens = chunk.usage.prompt_tokens_details.cached_tokens;
+    } else if (chunk.usage?.cached_tokens || chunk.usage?.cache_read_tokens) {
+      state.cachedTokens = Number(chunk.usage.cached_tokens || chunk.usage.cache_read_tokens || 0);
+    }
 
     const choice = chunk.choices?.[0];
     if (!choice) continue;
@@ -734,8 +817,14 @@ async function bridgeOpenAIRequest(
     usage: {
       input_tokens: state.inputTokens,
       output_tokens: state.outputTokens,
+      cached_tokens: state.cachedTokens,
     },
   };
+  recordProxyEvidence(mapping, 'openai_chat_completions', adapted.url, {
+    input_tokens: state.inputTokens,
+    output_tokens: state.outputTokens,
+    cached_tokens: state.cachedTokens,
+  });
 
   if (isStreaming) {
     emitSseEvent(res, 'message_delta', {
@@ -771,6 +860,8 @@ function forwardRequest(
     profileId?: string;
     baseUrl: string;
     modelName: string;
+    fallbackUsed?: boolean;
+    fallbackReason?: string;
   },
 ): void {
   const url = new URL(targetUrl);
@@ -804,6 +895,25 @@ function forwardRequest(
       headers,
     },
     (fwdRes) => {
+      let observedUsage: CacheTransportEvidenceUsage | undefined;
+      const recordForwardEvidence = (usage?: CacheTransportEvidenceUsage | any) => {
+        if (!profileContext) return;
+        recordProxyEvidence(
+          {
+            correctName: profileContext.modelName,
+            baseUrl: profileContext.baseUrl,
+            apiKey,
+            bridgeMode: 'direct',
+            providerId: profileContext.providerId,
+            profileId: profileContext.profileId,
+            fallbackUsed: profileContext.fallbackUsed,
+            fallbackReason: profileContext.fallbackReason,
+          },
+          'anthropic_messages',
+          targetUrl,
+          usage || observedUsage || {},
+        );
+      };
       const headers: Record<string, string> = {};
       for (const [k, v] of Object.entries(fwdRes.headers)) {
         if (v) headers[k] = Array.isArray(v) ? v.join(', ') : v;
@@ -811,7 +921,10 @@ function forwardRequest(
 
       if (isStreaming) {
         res.writeHead(fwdRes.statusCode || 502, headers);
-        fwdRes.pipe(createAnthropicResponseTransform(profileContext?.modelName || '', adaptThinking)).pipe(res);
+        fwdRes.on('end', () => recordForwardEvidence(observedUsage));
+        fwdRes.pipe(createAnthropicResponseTransform(profileContext?.modelName || '', adaptThinking, (usage) => {
+          observedUsage = usage;
+        })).pipe(res);
       } else {
         let responseBody = '';
         fwdRes.on('data', (chunk) => { responseBody += chunk; });
@@ -819,11 +932,14 @@ function forwardRequest(
           const adapted = adaptThinking
             ? adaptNonStreamingResponse(responseBody)
             : responseBody;
+          let parsedBody: any = null;
           try {
-            logAnthropicCacheUsage(profileContext?.modelName || '', JSON.parse(adapted));
+            parsedBody = JSON.parse(adapted);
+            observedUsage = logAnthropicCacheUsage(profileContext?.modelName || '', parsedBody);
           } catch {
             // Ignore non-JSON upstream responses.
           }
+          recordForwardEvidence(parsedBody?.usage || observedUsage);
           if (adapted !== responseBody) {
             delete headers['content-length'];
           }
@@ -929,6 +1045,8 @@ export async function ensureModelProxy(): Promise<number> {
             profileId: mapping.profileId,
             baseUrl: mapping.baseUrl,
             modelName: mapping.correctName,
+            fallbackUsed: mapping.fallbackUsed,
+            fallbackReason: mapping.fallbackReason,
           },
         );
       });

@@ -68,13 +68,13 @@ async function doTranslate(
 ): Promise<TranslationResult> {
   const startTime = Date.now();
   ensureStageModelAllowed('translator', model, loadConfig(process.cwd()));
-  const { baseUrl, apiKey } = resolveProvider(provider, model);
+  const resolved = resolveProvider(provider, model);
 
   const result = await safeQuery({
     prompt: TRANSLATE_PROMPT + input,
     options: {
       cwd: process.cwd(),
-      env: buildSdkEnv(model, baseUrl, apiKey),
+      env: buildSdkEnv(model, resolved.baseUrl, resolved.apiKey, resolved.wireModelId),
       model,
       maxTurns: 1,
     }

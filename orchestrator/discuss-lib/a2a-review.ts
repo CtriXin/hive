@@ -193,11 +193,11 @@ async function runLens(
   existingFindingsCount = 0,
 ): Promise<A2aLensResult> {
   const input = buildLensInput(lens, diff, diffStat, signatures);
-  const { baseUrl, apiKey } = resolveModelRoute(modelId, config);
+  const { baseUrl, apiKey, wireModelId } = resolveModelRoute(modelId, config);
 
   try {
     const rawOutput = await caller.queryText(input, {
-      modelId,
+      modelId: wireModelId || modelId,
       baseUrl,
       apiKey,
       cwd,

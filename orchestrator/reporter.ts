@@ -67,13 +67,13 @@ export async function reportResults(
 
   // detailed 模式：用国产模型生成自然语言报告
   ensureStageModelAllowed('reporter', reporterModel, loadConfig(process.cwd()));
-  const { baseUrl, apiKey } = resolveProvider(reporterProvider, reporterModel);
+  const resolved = resolveProvider(reporterProvider, reporterModel);
 
   const queryResult = await safeQuery({
     prompt: REPORT_PROMPT + JSON.stringify(summary, null, 2),
     options: {
       cwd: process.cwd(),
-      env: buildSdkEnv(reporterModel, baseUrl, apiKey),
+      env: buildSdkEnv(reporterModel, resolved.baseUrl, resolved.apiKey, resolved.wireModelId),
       model: reporterModel,
       maxTurns: 1,
     }

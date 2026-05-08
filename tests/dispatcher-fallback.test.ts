@@ -325,6 +325,65 @@ describe('dispatcher same-provider retry', () => {
     }
   });
 
+  it('includes transport_evidence from worker model calls in WorkerResult', async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-dispatch-evidence-'));
+    resolveProviderMock.mockReturnValue({
+      baseUrl: 'http://161.33.197.51:4001/anthropic',
+      apiKey: 'key-newapi',
+      providerId: 'newapi-personal-tokyo',
+      profileId: 'deepseek',
+      routeMode: 'direct',
+    });
+    safeQueryMock.mockResolvedValueOnce({
+      messages: [makeAssistantMessage('done'), makeSuccessMessage()],
+      exitError: null,
+      transport_evidence: [{
+        schema: 'cache_transport_evidence.v1',
+        model: 'deepseek-v4-flash',
+        provider_id: 'newapi-personal-tokyo',
+        protocol: 'anthropic_messages',
+        request_url: 'http://161.33.197.51:4001/anthropic/v1/messages',
+        request_path: '/anthropic/v1/messages',
+        route_source: 'mms:model-routes.json',
+        provider_profile: 'deepseek',
+        fallback_used: false,
+        fallback_reason: '',
+        usage: {
+          input_tokens: 10,
+          output_tokens: 1,
+          cache_read_input_tokens: 5,
+          cache_creation_input_tokens: 0,
+          cached_tokens: 5,
+        },
+      }],
+    });
+
+    try {
+      const result = await spawnWorker({
+        taskId: 'task-evidence',
+        model: 'deepseek-v4-flash',
+        provider: 'deepseek',
+        prompt: 'Create SMOKE.md',
+        cwd,
+        worktree: false,
+        contextInputs: [],
+        discussThreshold: 0.7,
+        maxTurns: 4,
+        taskDescription: 'Create SMOKE.md',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.transport_evidence?.[0]).toMatchObject({
+        schema: 'cache_transport_evidence.v1',
+        protocol: 'anthropic_messages',
+        request_path: '/anthropic/v1/messages',
+        usage: { cache_read_input_tokens: 5 },
+      });
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('blocks immediately on non-retryable auth failure', async () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-dispatch-auth-'));
     safeQueryMock.mockRejectedValueOnce(new Error('API Error: 401 Unauthorized'));

@@ -1,5 +1,6 @@
 export interface RawMmsRouteLeaf {
   provider_id?: string;
+  model_id?: string;
   anthropic_base_url?: string;
   openai_base_url?: string;
   api_key?: string;
@@ -22,6 +23,7 @@ export interface NormalizedMmsRouteLeaf {
   anthropic_base_url: string;
   api_key: string;
   provider_id: string;
+  model_id?: string;
   use_count?: number;
   priority?: number;
   role: string;
@@ -55,6 +57,7 @@ function normalizeLeafRoute(
     anthropic_base_url: typeof value.anthropic_base_url === 'string' ? value.anthropic_base_url : '',
     api_key: typeof value.api_key === 'string' ? value.api_key : '',
     provider_id: typeof value.provider_id === 'string' ? value.provider_id : '',
+    ...(typeof value.model_id === 'string' && value.model_id.trim() ? { model_id: value.model_id.trim() } : {}),
     ...(typeof value.use_count === 'number' ? { use_count: value.use_count } : {}),
     ...(typeof value.priority === 'number' ? { priority: value.priority } : {}),
     role: typeof value.role === 'string' && value.role.trim() ? value.role : fallbackRole,
