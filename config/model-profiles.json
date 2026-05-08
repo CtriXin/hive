@@ -466,9 +466,9 @@
       "scores": {
         "implementation": {
           "value": 1,
-          "samples": 301,
-          "effective_samples": 301.15,
-          "last_updated": "2026-05-05T11:41:06.074Z"
+          "samples": 311,
+          "effective_samples": 311.15,
+          "last_updated": "2026-05-08T05:50:07.553Z"
         },
         "review": {
           "value": 0.5,
