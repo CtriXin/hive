@@ -912,6 +912,8 @@ export interface OrchestratorResult {
   budget_status?: BudgetStatus;
   budget_warning?: string | null;
   task_verification_results?: Record<string, VerificationResult[]>;
+  /** Whether worker source edits were applied to the parent tree, blocked, or still pending. */
+  source_apply_status?: 'applied' | 'blocked' | 'pending';
 }
 
 // ── Provider Registry (替代 MMS credentials.sh) ──

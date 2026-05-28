@@ -118,7 +118,7 @@ export interface RunExecutionResult {
 
 interface MergeBlocker {
   taskId: string;
-  kind: 'scope_violation' | 'overlap_conflict' | 'hook_failed' | 'merge_conflict';
+  kind: 'scope_violation' | 'overlap_conflict' | 'hook_failed' | 'merge_conflict' | 'auto_merge_disabled';
   reason: string;
   files: string[];
 }
@@ -1565,7 +1565,24 @@ export function mergePassedTasks(
   round: number,
 ): MergePassResult {
   if (!spec.allow_auto_merge) {
-    return { mergedTaskIds: [], blocked: [] };
+    // Report successful workers with file changes as blocked so the caller
+    // can set source_apply_status=blocked instead of silently reporting done.
+    const blocked: MergeBlocker[] = [];
+    for (const review of reviewResults) {
+      if (!review.passed) continue;
+      if (smokeResults[review.taskId] === false) continue;
+      const worker = workerResults.find((w) => w.taskId === review.taskId);
+      const task = plan.tasks.find((t) => t.id === review.taskId);
+      if (!worker?.branch || !worker.success) continue;
+      if (worker.changedFiles.length === 0 && taskExecutionContract(plan, review.taskId) === 'implementation') continue;
+      blocked.push({
+        taskId: review.taskId,
+        kind: 'auto_merge_disabled',
+        reason: `Auto-merge disabled (allow_auto_merge=false). Worker created ${worker.changedFiles.length} file(s) in worktree: ${worker.changedFiles.join(', ')}. Apply manually or enable auto-merge.`,
+        files: dedupe(worker.changedFiles.map(normalizeRepoPath)),
+      });
+    }
+    return { mergedTaskIds: [], blocked };
   }
 
   const blocked = new Map<string, MergeBlocker>();
@@ -1695,6 +1712,9 @@ function summarizeOutcome(
   const blockedText = mergeBlockedTaskIds.length > 0
     ? `; merge blocked: ${mergeBlockedTaskIds.join(', ')}`
     : '';
+  const sourceApplyText = result.source_apply_status
+    ? `; source_apply_status=${result.source_apply_status}`
+    : '';
   const noOpCount = countNoOpTasks(result.worker_results);
   const noOpText = noOpCount > 0
     ? `; no-op tasks: ${noOpCount}`
@@ -1703,7 +1723,7 @@ function summarizeOutcome(
     ? `; $${result.token_breakdown.actual_cost_usd.toFixed(4)} (saved $${result.token_breakdown.savings_usd.toFixed(4)} vs Claude)`
     : '';
   const budgetText = result.budget_warning ? `; ${result.budget_warning}` : '';
-  return `${passedReviews}/${result.review_results.length} reviews passed; ${failedReviews} failed; ${vText}${mergeText}${blockedText}${noOpText}${costText}${budgetText}.`;
+  return `${passedReviews}/${result.review_results.length} reviews passed; ${failedReviews} failed; ${vText}${mergeText}${blockedText}${sourceApplyText}${noOpText}${costText}${budgetText}.`;
 }
 
 function applyBudgetStatus(state: RunState, cwd: string): void {
@@ -2670,6 +2690,15 @@ export async function executeRun(
     currentState.budget_status = budgetStatus;
     currentState.budget_warning = budgetStatus?.warning ?? null;
     const totalCost = aggregateRoundCosts(currentState.round_cost_history);
+    // Derive source_apply_status from merge results at this round boundary.
+    const hasAutoMergeDisabledBlockers = mergePassResult.blocked.some(
+      (blocker) => blocker.kind === 'auto_merge_disabled',
+    );
+    const sourceApplyStatus = hasAutoMergeDisabledBlockers
+      ? 'blocked'
+      : currentState.merged_task_ids.length > 0
+        ? 'applied'
+        : 'pending';
     const orchestratorResult = enrichResultInfraFaultMetadata({
       plan,
       worker_results: workerResults,
@@ -2684,6 +2713,7 @@ export async function executeRun(
       budget_status: budgetStatus,
       budget_warning: budgetStatus?.warning ?? null,
       task_verification_results: currentState.task_verification_results,
+      source_apply_status: sourceApplyStatus,
     });
     latestResult = orchestratorResult;
     reviewResults = orchestratorResult.review_results;
@@ -2707,8 +2737,11 @@ export async function executeRun(
     const scopeBlockedTaskIds = mergePassResult.blocked
       .filter((item) => item.kind === 'scope_violation')
       .map((item) => item.taskId);
+    const autoMergeDisabledTaskIds = mergePassResult.blocked
+      .filter((item) => item.kind === 'auto_merge_disabled')
+      .map((item) => item.taskId);
     const otherMergeBlockedTaskIds = mergePassResult.blocked
-      .filter((item) => item.kind !== 'scope_violation')
+      .filter((item) => item.kind !== 'scope_violation' && item.kind !== 'auto_merge_disabled')
       .map((item) => item.taskId);
 
     // For minimal verification modes, only minimal-scoped checks are blocking.
@@ -2755,6 +2788,15 @@ export async function executeRun(
       currentState.next_action = makeNextAction(
         'request_human',
         budgetStatus.warning || 'Budget exhausted during run.',
+      );
+    } else if (autoMergeDisabledTaskIds.length > 0) {
+      currentState.status = 'blocked';
+      const autoMergeBlockers = mergePassResult.blocked.filter((item) => item.kind === 'auto_merge_disabled');
+      const fileSummary = autoMergeBlockers.map((b) => `${b.taskId}: ${b.files.join(', ')}`).join('; ');
+      currentState.next_action = makeNextAction(
+        'request_human',
+        `Auto-merge disabled (allow_auto_merge=false). ${autoMergeDisabledTaskIds.length} task(s) produced source edits in worktrees that were not applied to the parent tree. Files: ${fileSummary}. Apply worktree changes manually or enable auto-merge.`,
+        autoMergeDisabledTaskIds,
       );
     } else if (otherMergeBlockedTaskIds.length > 0) {
       currentState.status = 'partial';

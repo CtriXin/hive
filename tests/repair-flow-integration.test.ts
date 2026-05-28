@@ -458,11 +458,12 @@ describe('executeRun() repair flow integration', () => {
     mockReviewSequence(makeReviewResult('task-a', true));
 
     const initialState = makeInitialState(spec);
-    const { state } = await executeRun(spec, initialState);
+    const { state, result } = await executeRun(spec, initialState);
 
     expect(state.status).not.toBe('done');
     expect(state.next_action?.kind).toBe('request_human');
     expect(state.task_states['task-a']?.status).toBe('no_op');
+    expect(result?.source_apply_status).toBe('pending');
   });
 
   it('required acceptance verification failure must block finalize done', async () => {
@@ -519,7 +520,7 @@ describe('executeRun() repair flow integration', () => {
     );
 
     const initialState = makeInitialState(spec);
-    const { state } = await executeRun(spec, initialState);
+    const { state, result } = await executeRun(spec, initialState);
 
     // Repair succeeded, re-smoke passed, review passed, merge happened → finalize
     expect(state.next_action?.kind).toBe('finalize');
@@ -528,6 +529,7 @@ describe('executeRun() repair flow integration', () => {
     expect(state.failed_task_ids).toEqual([]);
     expect(state.review_failed_task_ids).toEqual([]);
     expect(commitAndMergeWorktree).toHaveBeenCalledTimes(1);
+    expect(result?.source_apply_status).toBe('applied');
   });
 
   it('repair + re-smoke fails → merge blocked → request_human', async () => {
@@ -731,7 +733,7 @@ describe('executeRun() repair flow integration', () => {
     }));
   });
 
-  it('merge gating blocks when allow_auto_merge is false', async () => {
+  it('reports blocked when allow_auto_merge is false with successful worker changes', async () => {
     const spec = makeSpec({ max_rounds: 2, allow_auto_merge: false });
 
     mockVerificationSequence(
@@ -744,12 +746,17 @@ describe('executeRun() repair flow integration', () => {
     );
 
     const initialState = makeInitialState(spec);
-    const { state } = await executeRun(spec, initialState);
+    const { state, result } = await executeRun(spec, initialState);
 
     // Even though review + re-smoke pass, allow_auto_merge=false blocks merge
     expect(state.merged_task_ids).not.toContain('task-a');
-    // Phase 4 sees all gates pass → finalize anyway
-    expect(state.next_action?.kind).toBe('finalize');
+    // Phase 4 now detects auto_merge_disabled blockers → request_human, not finalize
+    expect(state.next_action?.kind).toBe('request_human');
+    expect(state.next_action?.reason).toContain('Auto-merge disabled');
+    expect(state.next_action?.reason).toContain('allow_auto_merge=false');
+    expect(state.task_states['task-a']?.status).toBe('merge_blocked');
+    expect(state.final_summary).toContain('source_apply_status=blocked');
+    expect(result?.source_apply_status).toBe('blocked');
   });
 
   it('commitAndMergeWorktree is called only when merge gating allows it', async () => {

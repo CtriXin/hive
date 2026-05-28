@@ -201,7 +201,7 @@ describe('repair merge smoke gating', () => {
     expect(blocked.mergedTaskIds).toHaveLength(0);
   });
 
-  it('allows auto_merge=false to disable all merging', () => {
+  it('returns auto_merge_disabled blockers when allow_auto_merge is false with file changes', () => {
     mockMergeResult.merged = true;
     const disabledSpec = { ...mockSpec, allow_auto_merge: false };
     const smokeResults: Record<string, boolean> = { 'task-a': true };
@@ -215,6 +215,11 @@ describe('repair merge smoke gating', () => {
     );
 
     expect(merged.mergedTaskIds).toHaveLength(0);
+    expect(merged.blocked).toHaveLength(1);
+    expect(merged.blocked[0].kind).toBe('auto_merge_disabled');
+    expect(merged.blocked[0].taskId).toBe('task-a');
+    expect(merged.blocked[0].files).toContain('task-a.ts');
+    expect(merged.blocked[0].reason).toContain('allow_auto_merge=false');
   });
 
   it('blocks merge on scope violation before git merge', () => {
