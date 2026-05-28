@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { bundleFilePath, invalidateMmsBundleCache, loadVerifiedMmsBundle, MmsBundleError } from '../orchestrator/mms-bundle.js';
 
 export type ProviderProfileProtocol = 'anthropic_messages' | 'openai_chat' | 'responses';
 export type ProviderProfileTransportPreference = ProviderProfileProtocol | 'anthropic_first';
@@ -93,6 +94,11 @@ function mmsConfigDirs(): string[] {
 }
 
 function profilePaths(): string[] {
+  const bundle = loadVerifiedMmsBundle();
+  const bundleProfile = bundleFilePath(bundle, 'profile');
+  if (bundleProfile) return [bundleProfile];
+  if (bundle) throw new MmsBundleError('MMS latest-approved bundle is missing profile');
+
   const paths = [builtinProfilePath()];
   for (const dir of mmsConfigDirs()) {
     for (const basename of USER_PROFILE_BASENAMES) {
@@ -104,6 +110,7 @@ function profilePaths(): string[] {
 
 export function invalidateProviderProfilesCache(): void {
   cache = null;
+  invalidateMmsBundleCache();
 }
 
 export function loadProviderProfiles(): JsonMap {

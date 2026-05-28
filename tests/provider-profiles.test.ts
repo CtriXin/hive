@@ -10,7 +10,12 @@ import {
   matchProfile,
 } from '../src/provider-profiles.js';
 
-const MMS_ROOT = path.resolve(process.cwd(), '..', 'multi-model-switch');
+const MMS_ROOT = [
+  path.resolve(process.cwd(), '..', 'multi-model-switch'),
+  path.resolve(process.cwd(), '..', '..', '..', 'multi-model-switch'),
+  '/Users/xin/auto-skills/CtriXin-repo/multi-model-switch',
+].find((candidate) => fs.existsSync(path.join(candidate, 'mms_provider_profiles.py')))
+  || path.resolve(process.cwd(), '..', 'multi-model-switch');
 const MMS_PROFILE_PATH = path.join(MMS_ROOT, 'config', 'provider-profiles.json');
 const originalProfilesPath = process.env.MMS_PROVIDER_PROFILES_PATH;
 const originalConfigDir = process.env.MMS_CONFIG_DIR;

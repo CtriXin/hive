@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { getModelProxyPort, isModelProxyRunning } from './model-proxy.js';
 import { normalizeModelId } from './model-defaults.js';
+import { getMmsRouteSource } from './mms-bundle.js';
 import { shouldUseOpenAiChatBridge } from './transport-routing.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -131,7 +132,7 @@ export function buildSdkEnv(
   if (canonicalModel !== logicalModel) {
     env.HIVE_MODEL_PROXY_WIRE_MODEL = canonicalModel;
   }
-  env.HIVE_MMS_ROUTE_SOURCE = routeMeta.routeSource || 'mms:model-routes.json';
+  env.HIVE_MMS_ROUTE_SOURCE = routeMeta.routeSource || getMmsRouteSource();
   if (routeMeta.providerId) env.HIVE_MMS_PROVIDER_ID = routeMeta.providerId;
   if (routeMeta.profileId) env.HIVE_MMS_PROVIDER_PROFILE = routeMeta.profileId;
   if (routeMeta.fallbackUsed) env.HIVE_MMS_FALLBACK_USED = '1';

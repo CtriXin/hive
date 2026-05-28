@@ -11,6 +11,7 @@ export interface RawMmsRouteLeaf {
   native_clis?: string[];
   bridge_clis?: string[];
   cli_modes?: Record<string, string>;
+  route_source?: string;
 }
 
 export interface RawMmsRouteEntry extends RawMmsRouteLeaf {
@@ -32,6 +33,7 @@ export interface NormalizedMmsRouteLeaf {
   native_clis?: string[];
   bridge_clis?: string[];
   cli_modes?: Record<string, string>;
+  route_source?: string;
 }
 
 export interface NormalizedMmsRoute extends NormalizedMmsRouteLeaf {
@@ -73,6 +75,7 @@ function normalizeLeafRoute(
         ),
       }
       : {}),
+    ...(typeof value.route_source === 'string' && value.route_source.trim() ? { route_source: value.route_source.trim() } : {}),
   };
 }
 

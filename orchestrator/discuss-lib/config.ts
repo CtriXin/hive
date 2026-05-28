@@ -7,6 +7,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { DiscussConfig, ModelRoute } from './types.js';
+import { bundleFilePath, loadVerifiedMmsBundle, MmsBundleError } from '../mms-bundle.js';
 import { normalizeMmsRoutesPayload } from '../mms-routes-contract.js';
 
 // ── Resolve real user home ──
@@ -56,6 +57,11 @@ function findExistingPath(candidates: string[]): string {
 }
 
 function getDefaultRoutesPath(): string {
+  const bundle = loadVerifiedMmsBundle();
+  const bundlePath = bundleFilePath(bundle, 'router');
+  if (bundlePath) return bundlePath;
+  if (bundle) throw new MmsBundleError('MMS latest-approved bundle is missing router');
+
   if (process.env.MMS_ROUTES_PATH) {
     return process.env.MMS_ROUTES_PATH;
   }
@@ -69,6 +75,7 @@ function getDefaultRoutesPath(): string {
 }
 
 function loadModelRoutes(routesPath: string): Record<string, ModelRoute> {
+  const bundle = loadVerifiedMmsBundle();
   const mtimeMs = getFileMtimeMs(routesPath);
   if (routesCache && routesCache.path === routesPath && routesCache.mtimeMs === mtimeMs) {
     return routesCache.value;
@@ -80,7 +87,8 @@ function loadModelRoutes(routesPath: string): Record<string, ModelRoute> {
     const routes: Record<string, ModelRoute> = normalized?.routes || {};
     routesCache = { path: routesPath, mtimeMs, value: routes };
     return routes;
-  } catch {
+  } catch (error) {
+    if (bundle || error instanceof MmsBundleError) throw error;
     return {};
   }
 }

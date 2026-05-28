@@ -105,11 +105,14 @@ DIR:
 
 REQUIRES:
 - node >= 18
-- ~/.config/mms/model-routes.json
+- MMS v2 latest-approved bundle when `MMS_CONFIG_ROOT` / `HIVE_MMS_BUNDLE` / `MMS_MODEL_REGISTRY_BUNDLE` is set
+  - manifest: `<MMS_CONFIG_ROOT>/generated/model-registry.latest-approved.json`
+  - Hive verifies manifest hashes and fails closed on invalid selected bundles
+- legacy ~/.config/mms/model-routes.json when no v2 bundle is selected
   override with: export MMS_ROUTES_PATH=/path/to/model-routes.json
-- ~/.config/mms/model-routes.lineup.json for context/display metadata
+- legacy ~/.config/mms/model-routes.lineup.json for context/display metadata
   override with: export MMS_LINEUP_PATH=/path/to/model-routes.lineup.json
-- ~/.config/mms/model-policy.json for the Hive whitelist/hidden model surface
+- legacy ~/.config/mms/model-policy.json for the Hive whitelist/hidden model surface
   override with: export MMS_MODEL_POLICY_PATH=/path/to/model-policy.json
 
 ENV KEYS (fallback when MMS routes are unavailable; at least one required):

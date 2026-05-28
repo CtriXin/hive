@@ -79,6 +79,7 @@ async function prepareSdkEnvForQuery(modelId: string, env: Record<string, string
   const profileId = env.HIVE_MODEL_PROXY_PROFILE_ID?.trim() || env.HIVE_MMS_PROVIDER_PROFILE?.trim() || '';
   const fallbackUsed = env.HIVE_MODEL_PROXY_FALLBACK_USED === '1' || env.HIVE_MMS_FALLBACK_USED === '1';
   const fallbackReason = env.HIVE_MODEL_PROXY_FALLBACK_REASON?.trim() || env.HIVE_MMS_FALLBACK_REASON?.trim() || '';
+  const routeSource = env.HIVE_MODEL_PROXY_ROUTE_SOURCE?.trim() || env.HIVE_MMS_ROUTE_SOURCE?.trim() || '';
   if (!baseUrl || !apiKey) {
     throw new Error(`Model proxy bridge is missing route config for "${modelId}"`);
   }
@@ -89,9 +90,9 @@ async function prepareSdkEnvForQuery(modelId: string, env: Record<string, string
   }
 
   if (wireModel && wireModel !== modelId) {
-    registerModelProxyRoute(modelId, baseUrl, apiKey, proxyMode, providerId, profileId, wireModel, fallbackUsed, fallbackReason);
+    registerModelProxyRoute(modelId, baseUrl, apiKey, proxyMode, providerId, profileId, wireModel, fallbackUsed, fallbackReason, routeSource);
   } else {
-    registerModelProxyRoute(modelId, baseUrl, apiKey, proxyMode, providerId, profileId, modelId, fallbackUsed, fallbackReason);
+    registerModelProxyRoute(modelId, baseUrl, apiKey, proxyMode, providerId, profileId, modelId, fallbackUsed, fallbackReason, routeSource);
   }
   const nextEnv = { ...env };
   nextEnv.ANTHROPIC_BASE_URL = `http://127.0.0.1:${getModelProxyPort()}`;
@@ -104,6 +105,7 @@ async function prepareSdkEnvForQuery(modelId: string, env: Record<string, string
   delete nextEnv.HIVE_MODEL_PROXY_PROFILE_ID;
   delete nextEnv.HIVE_MODEL_PROXY_FALLBACK_USED;
   delete nextEnv.HIVE_MODEL_PROXY_FALLBACK_REASON;
+  delete nextEnv.HIVE_MODEL_PROXY_ROUTE_SOURCE;
   return nextEnv;
 }
 

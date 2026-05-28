@@ -8,6 +8,7 @@ import https from 'https';
 import { Transform } from 'stream';
 import { URL } from 'url';
 import { loadMmsRoutes } from './mms-routes-loader.js';
+import { getMmsRouteSource } from './mms-bundle.js';
 import {
   applyAnthropicRequestCompat,
   adaptAnthropicToOpenAI,
@@ -32,6 +33,7 @@ interface ModelMapping {
   bridgeMode: BridgeMode;
   providerId?: string;
   profileId?: string;
+  routeSource?: string;
   fallbackUsed?: boolean;
   fallbackReason?: string;
 }
@@ -75,7 +77,7 @@ function recordProxyEvidence(mapping: ModelMapping, protocol: CacheTransportEvid
     protocol,
     request_url: requestUrl,
     request_path: requestPathFromUrl(requestUrl),
-    route_source: 'mms:model-routes.json',
+    route_source: mapping.routeSource || getMmsRouteSource(),
     provider_profile: mapping.profileId || '',
     fallback_used: Boolean(mapping.fallbackUsed),
     fallback_reason: mapping.fallbackReason || '',
@@ -145,6 +147,7 @@ export function registerModelProxyRoute(
   wireModelId = modelId,
   fallbackUsed = false,
   fallbackReason = '',
+  routeSource = getMmsRouteSource(),
 ): void {
   const correctName = wireModelId.trim() || modelId;
   const mapping = {
@@ -154,6 +157,7 @@ export function registerModelProxyRoute(
     bridgeMode,
     providerId,
     profileId,
+    routeSource,
     fallbackUsed,
     fallbackReason,
   };
@@ -191,6 +195,9 @@ function buildCaseMap(): void {
       route.provider_id,
       profile?.profileId || '',
       route.model_id || modelId,
+      false,
+      '',
+      route.route_source || getMmsRouteSource(),
     );
   }
 }

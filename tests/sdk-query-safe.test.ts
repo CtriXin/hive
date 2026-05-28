@@ -92,6 +92,7 @@ describe('safeQuery Claude hard-disable guard', () => {
       'gpt-5.4',
       false,
       '',
+      '',
     );
     expect(queryMock).toHaveBeenCalledTimes(1);
     expect(queryMock.mock.calls[0]?.[0]?.options?.env?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:40123');
@@ -131,6 +132,7 @@ describe('safeQuery Claude hard-disable guard', () => {
       'K2.6',
       false,
       '',
+      '',
     );
     expect(queryMock).toHaveBeenCalledTimes(1);
     expect(queryMock.mock.calls[0]?.[0]?.options?.env?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:40123');
@@ -169,6 +171,7 @@ describe('safeQuery Claude hard-disable guard', () => {
       '',
       'deepseek-v4-pro[1m]',
       false,
+      '',
       '',
     );
     expect(queryMock.mock.calls[0]?.[0]?.options?.env?.HIVE_MODEL_PROXY_WIRE_MODEL).toBeUndefined();

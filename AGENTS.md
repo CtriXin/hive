@@ -59,6 +59,12 @@ Detailed policy: `docs/HIVE_ANTHROPIC_FIRST_CACHE_GUARDRAIL_20260427.md`.
 
 Detailed policy: `docs/HIVE_ROUTE_DIAGNOSTIC_POLICY_20260425.md`.
 
+## MMS Config Source
+
+- When `MMS_CONFIG_ROOT`, `HIVE_MMS_BUNDLE`, or `MMS_MODEL_REGISTRY_BUNDLE` selects an MMS v2 bundle, Hive must read `generated/model-registry.latest-approved.json` first, verify manifest file hashes, and use only manifest-referenced generated routes/lineup/policy/provider-profile data.
+- Selected v2 bundles fail closed on missing manifest, wrong schema, missing files, path escape, or hash mismatch; do not silently fall back to stable `~/.config/mms`, root legacy route files, SQLite, or global OAuth state.
+- `MMS_CONFIG_DIR` remains legacy-compatible unless it contains a generated latest-approved manifest; no selected v2 root keeps the existing `~/.config/mms/model-routes.json` compatibility path.
+
 ## Moebius
 
 For Moebius v2 work, the current packet is `.ai/plan/packet.json`, with task-specific detail in `.ai/plan/moebius-v2-packet.json`.

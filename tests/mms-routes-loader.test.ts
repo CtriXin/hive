@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import crypto from 'crypto';
 import fs from 'fs';
 import {
   loadMmsRoutes, resolveModelRoute, resolveModelRouteFull,
@@ -118,6 +119,45 @@ const MOCK_COLLEAGUE_STYLE_V1_ROUTES = {
   },
 };
 
+function jsonText(payload: unknown): string {
+  return JSON.stringify(payload);
+}
+
+function sha256Text(text: string): string {
+  return crypto.createHash('sha256').update(text).digest('hex');
+}
+
+function installBundleFixture(root = '/tmp/mms-next'): Record<string, string> {
+  const routerPath = `${root}/generated/model-routes.json`;
+  const lineupPath = `${root}/generated/model-routes.lineup.json`;
+  const policyPath = `${root}/generated/model-policy.effective.json`;
+  const profilePath = `${root}/generated/provider-profiles.generated.json`;
+  const capabilitiesPath = `${root}/generated/model-capabilities.approved.json`;
+  const manifestPath = `${root}/generated/model-registry.latest-approved.json`;
+  mockFiles[routerPath] = jsonText(MOCK_V1_ROUTES);
+  mockFiles[lineupPath] = jsonText({ routes: { 'gpt-5.4': { primary: { max_context_tokens: 222222 } } } });
+  mockFiles[policyPath] = jsonText({ projects: { hive: { default_visible: false, allowed_models: ['gpt-5.4'] } } });
+  mockFiles[profilePath] = jsonText({ schema_version: 1, profiles: {} });
+  mockFiles[capabilitiesPath] = jsonText({ models: {} });
+  mockFiles[manifestPath] = jsonText({
+    schema: 'mms.model_registry.latest_approved.v1',
+    bundle_revision: 'bundle_test',
+    route_revision: 'route_test',
+    policy_revision: 'policy_test',
+    profile_revision: 'profile_test',
+    capability_revision: 'cap_test',
+    model_registry_revision: 'registry_test',
+    files: {
+      router: { canonical_path: 'generated/model-routes.json', sensitivity: 'secret', sha256: sha256Text(mockFiles[routerPath]) },
+      lineup: { canonical_path: 'generated/model-routes.lineup.json', sensitivity: 'non-secret', sha256: sha256Text(mockFiles[lineupPath]) },
+      policy: { canonical_path: 'generated/model-policy.effective.json', sensitivity: 'non-secret', sha256: sha256Text(mockFiles[policyPath]) },
+      profile: { canonical_path: 'generated/provider-profiles.generated.json', sensitivity: 'non-secret', sha256: sha256Text(mockFiles[profilePath]) },
+      capabilities: { canonical_path: 'generated/model-capabilities.approved.json', sensitivity: 'non-secret', sha256: sha256Text(mockFiles[capabilitiesPath]) },
+    },
+  });
+  return { root, manifestPath, routerPath, lineupPath, policyPath, profilePath };
+}
+
 // Mock file system
 let mockFileContent: string | null = null;
 let mockFiles: Record<string, string> = {};
@@ -153,6 +193,10 @@ describe('mms-routes-loader', () => {
     delete process.env.MMS_ROUTES_PATH;
     delete process.env.MMS_MODEL_POLICY_PATH;
     delete process.env.MMS_POLICY_PROJECT;
+    delete process.env.MMS_CONFIG_ROOT;
+    delete process.env.MMS_CONFIG_DIR;
+    delete process.env.HIVE_MMS_BUNDLE;
+    delete process.env.MMS_MODEL_REGISTRY_BUNDLE;
     mockFileContent = null;
     mockFiles = {};
   });
@@ -206,6 +250,36 @@ describe('mms-routes-loader', () => {
 
       expect(Object.keys(table!.routes)).toEqual(['kimi-for-coding']);
       expect(resolveModelRoute('qwen3-max')).toBeNull();
+    });
+
+    it('uses verified latest-approved generated bundle when MMS_CONFIG_ROOT is selected', () => {
+      mockFileContent = null;
+      const paths = installBundleFixture();
+      process.env.MMS_CONFIG_ROOT = paths.root;
+
+      const table = loadMmsRoutes();
+
+      expect(table).not.toBeNull();
+      expect(Object.keys(table!.routes)).toEqual(['gpt-5.4']);
+      expect(table!._meta?.route_source).toBe('mms:latest-approved:bundle_test');
+      expect(table!.routes['gpt-5.4'].route_source).toBe('mms:latest-approved:bundle_test');
+      expect(table!.routes['gpt-5.4'].fallback_routes?.[0]?.route_source).toBe('mms:latest-approved:bundle_test');
+    });
+
+    it('fails closed when selected latest-approved manifest is missing', () => {
+      mockFileContent = null;
+      process.env.MMS_CONFIG_ROOT = '/tmp/missing-mms-next';
+
+      expect(() => loadMmsRoutes()).toThrow(/manifest is missing/);
+    });
+
+    it('fails closed when selected latest-approved hash mismatches', () => {
+      mockFileContent = null;
+      const paths = installBundleFixture();
+      process.env.MMS_CONFIG_ROOT = paths.root;
+      mockFiles[paths.routerPath] = jsonText({ routes: {} });
+
+      expect(() => loadMmsRoutes()).toThrow(/hash mismatch/);
     });
   });
 

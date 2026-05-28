@@ -68,6 +68,7 @@ export interface ResolvedProvider {
   profileId?: string;
   source?: 'mms' | 'providers';
   providerId?: string;
+  routeSource?: string;
 }
 
 export class UnsupportedMmsTransportError extends Error {
@@ -115,6 +116,7 @@ type ProviderRouteLike = {
   cli_modes?: Record<string, string>;
   capabilities?: string[];
   bridge_clis?: string[];
+  route_source?: string;
 };
 
 const profileFallbackWarnings = new Set<string>();
@@ -246,6 +248,7 @@ function buildResolvedProviderFromMms(
       profileId: profile.profileId,
       source: 'mms',
       providerId: route.provider_id,
+      routeSource: route.route_source || 'mms:model-routes.json',
     };
   }
   if (profile?.protocol_preference === 'openai_chat'
@@ -262,6 +265,7 @@ function buildResolvedProviderFromMms(
         profileId: profile.profileId,
         source: 'mms',
         providerId: route.provider_id,
+        routeSource: route.route_source || 'mms:model-routes.json',
       };
     }
   }
@@ -280,6 +284,7 @@ function buildResolvedProviderFromMms(
     routeMode: 'direct',
     source: 'mms',
     providerId: route.provider_id,
+    routeSource: route.route_source || 'mms:model-routes.json',
   };
 }
 

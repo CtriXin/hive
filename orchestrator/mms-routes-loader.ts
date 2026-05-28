@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fuzzyResolveModel } from './discuss-lib/config.js';
+import { bundleFilePath, getMmsBundleRunMetadata, getMmsRouteSource, loadVerifiedMmsBundle, invalidateMmsBundleCache, MmsBundleError } from './mms-bundle.js';
 import { normalizeMmsRoutesPayload } from './mms-routes-contract.js';
 
 export interface MmsRoute {
@@ -19,6 +20,7 @@ export interface MmsRoute {
   native_clis?: string[];
   bridge_clis?: string[];
   cli_modes?: Record<string, string>;
+  route_source?: string;
   fallback_routes?: MmsFallbackRoute[];
 }
 
@@ -35,6 +37,7 @@ export interface MmsFallbackRoute {
   native_clis?: string[];
   bridge_clis?: string[];
   cli_modes?: Record<string, string>;
+  route_source?: string;
 }
 
 export interface MmsRouteTable {
@@ -47,6 +50,7 @@ interface RouteCache {
   policyMtimeMs: number | null;
   policyPath: string;
   policyProject: string;
+  routeSource: string;
   table: MmsRouteTable;
 }
 
@@ -99,6 +103,11 @@ function normalizeResolvedRoute(route: MmsRoute): MmsRoute {
  * to a nested sandbox dir. We check multiple candidate paths.
  */
 function findMmsRoutesPath(): string {
+  const bundle = loadVerifiedMmsBundle();
+  const bundlePath = bundleFilePath(bundle, 'router');
+  if (bundlePath) return bundlePath;
+  if (bundle) throw new MmsBundleError('MMS latest-approved bundle is missing router');
+
   // env override
   if (process.env.MMS_ROUTES_PATH) {
     return process.env.MMS_ROUTES_PATH;
@@ -123,6 +132,10 @@ function findMmsRoutesPath(): string {
 let resolvedPath: string | null = null;
 
 function getMmsRoutesPath(): string {
+  const bundle = loadVerifiedMmsBundle();
+  const bundlePath = bundleFilePath(bundle, 'router');
+  if (bundlePath) return bundlePath;
+  if (bundle) throw new MmsBundleError('MMS latest-approved bundle is missing router');
   if (process.env.MMS_ROUTES_PATH) {
     return process.env.MMS_ROUTES_PATH;
   }
@@ -144,12 +157,15 @@ function getMtimeMs(filePath: string): number | null {
 }
 
 export function loadMmsRoutes(): MmsRouteTable | null {
+  const bundle = loadVerifiedMmsBundle();
   const routesPath = getMmsRoutesPath();
   const mtimeMs = getMtimeMs(routesPath);
   const policyPath = getMmsPolicyPath();
   const policyMtimeMs = getMtimeMs(policyPath);
   const policyProject = getMmsPolicyProject();
+  const routeSource = bundle?.routeSource || getMmsRouteSource();
   if (mtimeMs === null) {
+    if (bundle) throw new MmsBundleError(`MMS latest-approved router is missing: ${routesPath}`);
     return null;
   }
 
@@ -158,7 +174,8 @@ export function loadMmsRoutes(): MmsRouteTable | null {
     cache.mtimeMs === mtimeMs &&
     cache.policyMtimeMs === policyMtimeMs &&
     cache.policyPath === policyPath &&
-    cache.policyProject === policyProject
+    cache.policyProject === policyProject &&
+    cache.routeSource === routeSource
   ) {
     return cache.table;
   }
@@ -167,17 +184,25 @@ export function loadMmsRoutes(): MmsRouteTable | null {
     const raw = fs.readFileSync(routesPath, 'utf-8');
     const parsed = normalizeMmsRoutesPayload(JSON.parse(raw)) as MmsRouteTable | null;
     if (!parsed || !parsed.routes || typeof parsed.routes !== 'object') {
+      if (bundle) throw new MmsBundleError(`Invalid MMS latest-approved router payload: ${routesPath}`);
       return null;
     }
-    const filtered = applyMmsModelPolicy(parsed, loadMmsModelPolicy(policyPath), policyProject);
-    cache = { mtimeMs, policyMtimeMs, policyPath, policyProject, table: filtered };
+    const filtered = applyMmsModelPolicy(annotateRouteSource(parsed, routeSource), loadMmsModelPolicy(policyPath), policyProject);
+    cache = { mtimeMs, policyMtimeMs, policyPath, policyProject, routeSource, table: filtered };
     return filtered;
-  } catch {
+  } catch (error) {
+    if (bundle || error instanceof MmsBundleError) {
+      throw error;
+    }
     return null;
   }
 }
 
 function getMmsPolicyPath(): string {
+  const bundle = loadVerifiedMmsBundle();
+  const bundlePath = bundleFilePath(bundle, 'policy');
+  if (bundlePath) return bundlePath;
+  if (bundle) throw new MmsBundleError('MMS latest-approved bundle is missing policy');
   const explicit = process.env.MMS_MODEL_POLICY_PATH || process.env.MMS_POLICY_PATH;
   if (explicit) return explicit;
   const routesPath = getMmsRoutesPath();
@@ -247,7 +272,36 @@ function applyMmsModelPolicy(table: MmsRouteTable, policy: MmsModelPolicy | null
   };
 }
 
+function annotateRouteSource(table: MmsRouteTable, routeSource: string): MmsRouteTable {
+  if (!routeSource) return table;
+  const routes = Object.fromEntries(
+    Object.entries(table.routes).map(([modelId, route]) => [
+      modelId,
+      {
+        ...route,
+        route_source: route.route_source || routeSource,
+        fallback_routes: (route.fallback_routes || []).map((fallback) => ({
+          ...fallback,
+          route_source: fallback.route_source || route.route_source || routeSource,
+        })),
+      },
+    ]),
+  );
+  return {
+    ...table,
+    _meta: {
+      ...(table._meta ?? {}),
+      route_source: routeSource,
+    },
+    routes,
+  };
+}
+
 function getMmsLineupPath(): string {
+  const bundle = loadVerifiedMmsBundle();
+  const bundlePath = bundleFilePath(bundle, 'lineup');
+  if (bundlePath) return bundlePath;
+  if (bundle) throw new MmsBundleError('MMS latest-approved bundle is missing lineup');
   const explicit = process.env.MMS_LINEUP_PATH || process.env.MMS_ROUTES_LINEUP_PATH;
   if (explicit) return explicit;
   const routesPath = getMmsRoutesPath();
@@ -479,6 +533,7 @@ export function invalidateCache(): void {
   cache = null;
   lineupCache = null;
   resolvedPath = null;
+  invalidateMmsBundleCache();
 }
 
 export interface MmsRoutesMeta {
@@ -487,6 +542,8 @@ export interface MmsRoutesMeta {
   route_count: number;
   mtime_iso: string | null;
   size_bytes: number | null;
+  route_source?: string;
+  bundle?: Record<string, unknown>;
 }
 
 export function getMmsRoutesMeta(): MmsRoutesMeta {
@@ -507,6 +564,8 @@ export function getMmsRoutesMeta(): MmsRoutesMeta {
     route_count: table ? Object.keys(table.routes).length : 0,
     mtime_iso: mtimeIso,
     size_bytes: sizeBytes,
+    route_source: getMmsRouteSource(),
+    bundle: getMmsBundleRunMetadata(),
   };
 }
 
