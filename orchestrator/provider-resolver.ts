@@ -57,6 +57,8 @@ function loadProviders(): ProvidersConfig {
 export interface ResolvedProvider {
   baseUrl: string;
   apiKey: string;
+  /** True when the MMS route was adjusted by the Anthropic-shim fallback path */
+  routeFixed?: boolean;
 }
 
 function getFileMtimeMs(filePath: string): number | null {
@@ -87,7 +89,11 @@ export function resolveProvider(
   if (modelId) {
     const mmsRoute = resolveModelRoute(modelId);
     if (mmsRoute) {
-      return { baseUrl: mmsRoute.anthropic_base_url, apiKey: mmsRoute.api_key };
+      return {
+        baseUrl: mmsRoute.anthropic_base_url,
+        apiKey: mmsRoute.api_key,
+        routeFixed: mmsRoute.route_fixed,
+      };
     }
   }
 
@@ -146,7 +152,11 @@ export function resolveProviderForModel(modelId: string): ResolvedProvider {
   // Try MMS route first
   const mmsRoute = resolveModelRoute(modelId);
   if (mmsRoute) {
-    return { baseUrl: mmsRoute.anthropic_base_url, apiKey: mmsRoute.api_key };
+    return {
+      baseUrl: mmsRoute.anthropic_base_url,
+      apiKey: mmsRoute.api_key,
+      routeFixed: mmsRoute.route_fixed,
+    };
   }
 
   // No MMS route — caller needs to know the providerId
@@ -155,6 +165,15 @@ export function resolveProviderForModel(modelId: string): ResolvedProvider {
     `Fix: ensure ~/.config/mms/model-routes.json contains a route for "${modelId}",\n` +
     `or set MMS_ROUTES_PATH env var, or specify a providerId from config/providers.json.`
   );
+}
+
+/**
+ * Check whether the resolved MMS route for a model was adjusted by the
+ * Anthropic-shim fallback path (OpenAI-only route → generic gateway).
+ */
+export function isProviderRouteFixed(modelId: string): boolean {
+  const mmsRoute = resolveModelRoute(modelId);
+  return mmsRoute?.route_fixed === true;
 }
 
 export function getAllProviders(): Record<string, ProviderEntry> {

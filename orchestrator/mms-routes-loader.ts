@@ -13,6 +13,8 @@ export interface MmsRoute {
   role: string;
   openai_base_url?: string;
   fallback_routes?: MmsFallbackRoute[];
+  /** True when the route was adjusted by the Anthropic-shim fallback path */
+  route_fixed?: boolean;
 }
 
 export interface MmsFallbackRoute {
@@ -100,6 +102,7 @@ function normalizeResolvedRoute(
     anthropic_base_url: fallback.anthropic_base_url,
     api_key: fallback.api_key,
     provider_id: fallback.provider_id,
+    route_fixed: true,
   };
 }
 

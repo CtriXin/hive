@@ -167,7 +167,10 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
   ensureStageModelAllowed('executor', currentModel);
 
   // 1. Resolve provider (MMS route → providers.json fallback)
-  let { baseUrl, apiKey } = resolveProvider(currentProvider, config.model);
+  let { baseUrl, apiKey, routeFixed: providerRouteFixed } = resolveProvider(
+    currentProvider,
+    config.model,
+  );
   let providerFailureSubtype: ProviderFailureSubtype | undefined;
   let providerFallbackUsed = false;
 
@@ -600,7 +603,7 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
   });
   appendTranscript(success ? 'system' : 'error', success ? 'Worker finished successfully' : 'Worker finished with errors');
 
-  return {
+  const result: WorkerResult & { provider_route_fixed?: boolean } = {
     taskId: config.taskId,
     model: currentModel,
     requested_model: requestedModel,
@@ -622,7 +625,9 @@ export async function spawnWorker(config: WorkerConfig): Promise<WorkerResult> {
     provider_fallback_used: providerFallbackUsed,
     provider: currentProvider,
     requested_provider: requestedProvider,
+    provider_route_fixed: providerRouteFixed,
   };
+  return result;
 }
 
 // ── dispatchBatch ──

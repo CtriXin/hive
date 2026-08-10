@@ -290,6 +290,29 @@ function taskExecutionContract(plan: TaskPlan, taskId: string): TaskExecutionCon
   return plan.tasks.find((task) => task.id === taskId)?.execution_contract || 'implementation';
 }
 
+/**
+ * Emit a single-line proof artifact when at least one worker succeeded
+ * after its provider route was fixed by the Anthropic-shim fallback path.
+ */
+function emitProviderRouteFixProof(
+  cwd: string,
+  workerResults: WorkerResult[],
+): void {
+  const fixedSuccess = workerResults.find(
+    (w) => w.success && (w as any).provider_route_fixed,
+  );
+  if (!fixedSuccess) return;
+
+  const proofPath = path.join(cwd, '.ai', 'tmp', 'provider-404-proof.txt');
+  const line = `provider-404-fix-proof: ${new Date().toISOString()} task=${fixedSuccess.taskId} model=${fixedSuccess.model}\n`;
+  try {
+    fs.mkdirSync(path.dirname(proofPath), { recursive: true });
+    fs.writeFileSync(proofPath, line);
+  } catch {
+    // Non-critical: proof emission failure doesn't block execution
+  }
+}
+
 function ensureTaskState(
   state: RunState,
   taskId: string,
@@ -2306,6 +2329,8 @@ export async function executeRun(
       );
       markMergedTasks(currentState, mergePassResult.mergedTaskIds);
     }
+
+    emitProviderRouteFixProof(spec.cwd, workerResults);
 
     reviewResults = await Promise.all(
       reviewResults.map(async (review) => {
