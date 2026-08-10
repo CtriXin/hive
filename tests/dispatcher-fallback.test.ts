@@ -293,4 +293,137 @@ describe('dispatcher runtime fallback', () => {
       fs.rmSync(cwd, { recursive: true, force: true });
     }
   });
+
+  it('emits proof artifact metadata only after successful worker execution with provider fallback', async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-dispatch-proof-'));
+    const providerHealthDir = path.join(cwd, '.ai', 'runs', 'run-proof');
+    fs.mkdirSync(providerHealthDir, { recursive: true });
+
+    getModelFallbackRoutesMock.mockReturnValue([
+      {
+        provider_id: 'kimi-backup',
+        anthropic_base_url: 'http://kimi-backup',
+        api_key: 'backup-key',
+        priority: 200,
+      },
+    ]);
+
+    safeQueryMock
+      .mockResolvedValueOnce({
+        messages: [
+          makeAssistantMessage('API Error: 429 rate limit exceeded'),
+          { type: 'result', subtype: 'success', is_error: true },
+        ],
+        exitError: new Error('exited with code 1'),
+      })
+      .mockResolvedValueOnce({
+        messages: [
+          makeAssistantMessage('Task completed successfully.'),
+          { type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 10, output_tokens: 5 } },
+        ],
+        exitError: null,
+      });
+
+    try {
+      const result = await spawnWorker({
+        taskId: 'task-proof',
+        model: 'kimi-for-coding',
+        provider: 'kimi',
+        prompt: 'Execute with fallback proof.',
+        cwd,
+        worktree: false,
+        contextInputs: [],
+        discussThreshold: 0.7,
+        maxTurns: 4,
+        taskDescription: 'Execute with fallback proof.',
+        providerHealthDir,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.provider_fallback_used).toBe(true);
+      expect(result.provider_failure_subtype).toBe('rate_limit');
+      expect(result.requested_model).toBe('kimi-for-coding');
+      expect(result.requested_provider).toBe('kimi');
+      expect(result.model).toBe('kimi-for-coding');
+      expect(result.provider).toBe('kimi-backup');
+
+      const healthData = JSON.parse(fs.readFileSync(path.join(providerHealthDir, 'provider-health.json'), 'utf-8'));
+      expect(healthData.providers.kimi.last_failure_subtype).toBe('rate_limit');
+      expect(healthData.providers['kimi-backup'].breaker).toBe('healthy');
+      expect(healthData.decisions.some((d: any) =>
+        d.provider === 'kimi' && d.action === 'fallback' && d.fallback_provider === 'kimi-backup',
+      )).toBe(true);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('does not emit proof artifact for failed worker execution without real execution condition', async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-dispatch-no-proof-'));
+    const providerHealthDir = path.join(cwd, '.ai', 'runs', 'run-no-proof');
+    fs.mkdirSync(providerHealthDir, { recursive: true });
+
+    safeQueryMock.mockRejectedValueOnce(new Error('Connection timeout'));
+
+    try {
+      const result = await spawnWorker({
+        taskId: 'task-no-proof',
+        model: 'kimi-for-coding',
+        provider: 'kimi',
+        prompt: 'Fail without execution.',
+        cwd,
+        worktree: false,
+        contextInputs: [],
+        discussThreshold: 0.7,
+        maxTurns: 4,
+        taskDescription: 'Fail without execution.',
+        providerHealthDir,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.provider_fallback_used).toBe(false);
+      expect(result.provider_failure_subtype).toBe('timeout');
+
+      const healthData = JSON.parse(fs.readFileSync(path.join(providerHealthDir, 'provider-health.json'), 'utf-8'));
+      expect(healthData.providers.kimi.breaker).toBe('degraded');
+      expect(healthData.decisions.some((d: any) => d.action === 'fallback')).toBe(false);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('does not emit proof artifact when worker succeeds without provider fallback', async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-dispatch-direct-'));
+
+    safeQueryMock.mockResolvedValueOnce({
+      messages: [
+        makeAssistantMessage('Direct success without fallback.'),
+        { type: 'result', subtype: 'success', is_error: false, usage: { input_tokens: 5, output_tokens: 3 } },
+      ],
+      exitError: null,
+    });
+
+    try {
+      const result = await spawnWorker({
+        taskId: 'task-direct',
+        model: 'kimi-for-coding',
+        provider: 'kimi',
+        prompt: 'Succeed directly.',
+        cwd,
+        worktree: false,
+        contextInputs: [],
+        discussThreshold: 0.7,
+        maxTurns: 4,
+        taskDescription: 'Succeed directly.',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.provider_fallback_used).toBe(false);
+      expect(result.provider_failure_subtype).toBeUndefined();
+      expect(result.provider).toBe('kimi');
+      expect(result.requested_provider).toBe('kimi');
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 });

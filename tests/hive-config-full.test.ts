@@ -128,5 +128,100 @@ describe('hive-config (extended)', () => {
       // GPT fix: claude models blocked — falls through to knownSafe list
       expect(result).toBe('kimi-for-coding');
     });
+
+    it('selects different provider on rate_limit for provider-routing verification', () => {
+      const registryWithProviders = {
+        get: (model: string) => {
+          const providerMap: Record<string, string> = {
+            'kimi-k2.5': 'xin',
+            'glm-5-turbo': 'bailian',
+            'qwen3-max': 'aliyun',
+          };
+          return { provider: providerMap[model] || 'unknown' };
+        },
+        rankModelsForTask: () => [
+          { model: 'glm-5-turbo', final_score: 0.8, blocked_by: [] },
+          { model: 'qwen3-max', final_score: 0.7, blocked_by: [] },
+        ],
+      } as any;
+
+      const result = resolveFallback('kimi-k2.5', 'rate_limit', task, DEFAULT_CONFIG, registryWithProviders);
+      expect(result).toBe('glm-5-turbo');
+      expect(registryWithProviders.get(result).provider).not.toBe('xin');
+    });
+
+    it('preserves provider diversity in fallback chain for routing resilience', () => {
+      const diverseRegistry = {
+        get: (model: string) => {
+          const providers: Record<string, string> = {
+            'kimi-k2.5': 'xin',
+            'glm-5-turbo': 'bailian',
+            'qwen3-max': 'aliyun',
+            'deepseek-coder': 'deepseek',
+          };
+          return { provider: providers[model] || 'unknown' };
+        },
+        rankModelsForTask: () => [
+          { model: 'glm-5-turbo', final_score: 0.75, blocked_by: [] },
+          { model: 'qwen3-max', final_score: 0.7, blocked_by: [] },
+          { model: 'deepseek-coder', final_score: 0.65, blocked_by: [] },
+        ],
+      } as any;
+
+      const result1 = resolveFallback('kimi-k2.5', 'rate_limit', task, DEFAULT_CONFIG, diverseRegistry);
+      expect(result1).toBe('glm-5-turbo');
+
+      const task2: SubTask = {
+        ...task,
+        assigned_model: 'glm-5-turbo',
+      };
+      const result2 = resolveFallback('glm-5-turbo', 'server_error', task2, DEFAULT_CONFIG, diverseRegistry);
+      expect(result2).toBe('qwen3-max');
+      expect(diverseRegistry.get(result2).provider).not.toBe(diverseRegistry.get(result1).provider);
+    });
+  });
+
+  describe('provider-routing verification profile', () => {
+    it('fallback chain respects provider diversity constraints', () => {
+      const multiProviderRegistry = {
+        get: (model: string) => {
+          const providerMap: Record<string, { provider: string; tier: string }> = {
+            'kimi-k2.5': { provider: 'xin', tier: 'domestic' },
+            'glm-5-turbo': { provider: 'bailian', tier: 'domestic' },
+            'qwen3-max': { provider: 'aliyun', tier: 'domestic' },
+          };
+          return providerMap[model] || { provider: 'unknown', tier: 'unknown' };
+        },
+        rankModelsForTask: () => [
+          { model: 'glm-5-turbo', final_score: 0.8, blocked_by: [] },
+          { model: 'qwen3-max', final_score: 0.75, blocked_by: [] },
+        ],
+        getSpeedTier: () => 'balanced' as const,
+      } as any;
+
+      const baseTask: SubTask = {
+        id: 'routing-test',
+        description: 'Provider routing verification',
+        category: 'api',
+        complexity: 'medium',
+        estimated_files: [],
+        depends_on: [],
+        assigned_model: 'kimi-k2.5',
+        assignment_reason: 'provider-routing-test',
+        discuss_threshold: 0.7,
+      };
+
+      const firstFallback = resolveFallback('kimi-k2.5', 'rate_limit', baseTask, DEFAULT_CONFIG, multiProviderRegistry);
+      expect(firstFallback).toBeDefined();
+      expect(firstFallback).not.toBe('kimi-k2.5');
+
+      const secondTask: SubTask = {
+        ...baseTask,
+        assigned_model: firstFallback,
+      };
+      const secondFallback = resolveFallback(firstFallback, 'server_error', secondTask, DEFAULT_CONFIG, multiProviderRegistry);
+      expect(secondFallback).toBeDefined();
+      expect(secondFallback).not.toBe(firstFallback);
+    });
   });
 });

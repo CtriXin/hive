@@ -92,4 +92,122 @@ describe('provider-resolver', () => {
       expect(() => resolveProviderForModel('unknown-model')).toThrow(/No MMS route/);
     });
   });
+
+  describe('provider route fix proof flow', () => {
+    it('MMS route takes priority over providers.json for the same model', () => {
+      const fsMocks = vi.mocked(fs);
+      const mockProvidersJson = {
+        providers: {
+          kimi: {
+            id: 'kimi',
+            protocol: 'anthropic_native' as const,
+            anthropic_base_url: 'http://providers-json-kimi',
+            api_key_env: 'KIMI_API_KEY',
+          },
+        },
+      };
+      fsMocks.readFileSync.mockReturnValueOnce(JSON.stringify(mockProvidersJson));
+      fsMocks.statSync.mockReturnValueOnce({ mtimeMs: 12345 } as any);
+
+      mockMmsRoute = { anthropic_base_url: 'http://mms-kimi', api_key: 'mms-key' };
+      const result = resolveProvider('kimi', 'kimi-k2.5');
+
+      expect(result.baseUrl).toBe('http://mms-kimi');
+      expect(result.apiKey).toBe('mms-key');
+      expect(fsMocks.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it('falls back to providers.json when MMS route is absent', () => {
+      const fsMocks = vi.mocked(fs);
+      const mockProvidersJson = {
+        providers: {
+          kimi: {
+            id: 'kimi',
+            protocol: 'anthropic_native' as const,
+            anthropic_base_url: 'http://providers-json-kimi',
+            api_key_env: 'KIMI_API_KEY',
+          },
+        },
+      };
+      fsMocks.readFileSync.mockReturnValueOnce(JSON.stringify(mockProvidersJson));
+      fsMocks.statSync.mockReturnValueOnce({ mtimeMs: 12345 } as any);
+      vi.stubEnv('KIMI_API_KEY', 'env-kimi-key');
+
+      mockMmsRoute = null;
+      const result = resolveProvider('kimi', 'kimi-k2.5');
+
+      expect(result.baseUrl).toBe('http://providers-json-kimi');
+      expect(result.apiKey).toBe('env-kimi-key');
+      expect(fsMocks.readFileSync).toHaveBeenCalledTimes(1);
+
+      vi.unstubAllEnvs();
+    });
+
+    it('caches providers.json and reuses on subsequent calls', () => {
+      const fsMocks = vi.mocked(fs);
+      const mockProvidersJson = {
+        providers: {
+          bailian: {
+            id: 'bailian',
+            protocol: 'anthropic_native' as const,
+            anthropic_base_url: 'http://bailian-url',
+            api_key_env: 'BAILIAN_API_KEY',
+          },
+        },
+      };
+      fsMocks.readFileSync.mockReturnValueOnce(JSON.stringify(mockProvidersJson));
+      fsMocks.statSync.mockReturnValueOnce({ mtimeMs: 12345 } as any);
+      vi.stubEnv('BAILIAN_API_KEY', 'bailian-key');
+
+      mockMmsRoute = null;
+      resolveProvider('bailian');
+      resolveProvider('bailian');
+
+      expect(fsMocks.readFileSync).toHaveBeenCalledTimes(1);
+      expect(fsMocks.statSync).toHaveBeenCalledTimes(2);
+
+      vi.unstubAllEnvs();
+    });
+
+    it('invalidates cache when providers.json mtime changes', () => {
+      const fsMocks = vi.mocked(fs);
+      const mockProvidersJson1 = {
+        providers: {
+          deepseek: {
+            id: 'deepseek',
+            protocol: 'anthropic_native' as const,
+            anthropic_base_url: 'http://deepseek-v1',
+            api_key_env: 'DEEPSEEK_API_KEY',
+          },
+        },
+      };
+      const mockProvidersJson2 = {
+        providers: {
+          deepseek: {
+            id: 'deepseek',
+            protocol: 'anthropic_native' as const,
+            anthropic_base_url: 'http://deepseek-v2',
+            api_key_env: 'DEEPSEEK_API_KEY',
+          },
+        },
+      };
+      fsMocks.readFileSync
+        .mockReturnValueOnce(JSON.stringify(mockProvidersJson1))
+        .mockReturnValueOnce(JSON.stringify(mockProvidersJson2));
+      fsMocks.statSync
+        .mockReturnValueOnce({ mtimeMs: 12345 } as any)
+        .mockReturnValueOnce({ mtimeMs: 67890 } as any);
+      vi.stubEnv('DEEPSEEK_API_KEY', 'deepseek-key');
+
+      mockMmsRoute = null;
+      const result1 = resolveProvider('deepseek');
+      expect(result1.baseUrl).toBe('http://deepseek-v1');
+
+      const result2 = resolveProvider('deepseek');
+      expect(result2.baseUrl).toBe('http://deepseek-v2');
+      expect(fsMocks.readFileSync).toHaveBeenCalledTimes(2);
+
+      vi.unstubAllEnvs();
+    });
+  });
 });
